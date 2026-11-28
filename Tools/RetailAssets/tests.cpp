@@ -143,8 +143,8 @@ static void TestEthereal() {
     }
     for (uint32_t race = 0; race < 129; ++race)
         for (uint32_t flags = 0; flags < 16; ++flags)
-            Check(Retail::BareFeet(race,flags) == (race != 77 && race != 78 && (flags & 2) != 0),
-                "only Ethereal bypasses the inherited bare-foot rule; Troll and other races retain their flags");
+            Check(Retail::BareFeet(race,flags) == (race != 75 && race != 77 && race != 78 && (flags & 2) != 0),
+                "only Kyrian and Ethereal bypass the inherited bare-foot rule; Troll and other races retain their flags");
     {
         A::TextureSection section{1,0,256,256,256,0};
         E::FitGloveSection(section);
@@ -1657,7 +1657,7 @@ int main(int argc, char** argv) {
             && kits.at(300).models.size() == 2 && kits.at(300).models[0].attachment == -1 && kits.at(300).models[1].offset[1] < 0
             && kits.at(300).tinted && kits.at(300).emissive[2] > 0.23f, "mount kit models and tint");
         Check(!Retail::ParseMountKits("300;m;17;0;1;0;0;0\n", kits) && !Retail::ParseMountKits("300;e;2;0;0\n", kits)
-            && !Retail::ParseMountKits("300;m;17;5;1;0;0\n", kits) && !Retail::ParseMountKits("300;m;-2;5;1;0;0;0\n", kits)
+            && !Retail::ParseMountKits("300;m;17;5;1;0;0\n", kits) && !Retail::ParseMountKits("300;m;-3;5;1;0;0;0\n", kits)
             && kits.size() == 1, "bad mount kit rows rejected");
         Check(Retail::ParseMountKits("301;m;-2;7507893;0.5;-1;0;0\n301;e;0.1;0.2;0.3;0.5\n", kits) && kits.at(301).models[0].attachment == -2
             && kits.at(301).alpha == 0.5f && !Retail::ParseMountKits("301;e;0.1;0.2;0.3;0\n", kits)
@@ -1904,7 +1904,7 @@ int main(int argc, char** argv) {
         Check(!table.Load(emptyTable.data(), emptyTable.size(), fields, 0, &error), "empty-table exception cannot accept nonempty data");
     }
     // Remove only the individual files created here; no recursive cleanup of computed paths.
-    for (const char* file : {"aliases.csv", "listfile.csv", "equipment.csv", "RetailCasc.ini", "bad.ini", "offline.ini", "42.bin"}) std::filesystem::remove(temp / file);
+    for (const char* file : {"aliases.csv", "listfile.csv", "equipment.csv", "RetailCasc.ini", "bad.ini", "offline.ini", "42.bin", "44.bin"}) std::filesystem::remove(temp / file);
     std::filesystem::remove(temp);
     if (argc == 3 && std::string(argv[1]) == "--slime-source") {
         const std::filesystem::path root(argv[2]);
