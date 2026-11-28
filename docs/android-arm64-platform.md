@@ -14,7 +14,12 @@ matching the `eol=lf` rule this port adds; `cmake/RetailAssets.cmake` keeps Este
 WinINet range fetch for Windows and the portable parser copy elsewhere, with every path
 relative to `RETAIL_CLIENT_ROOT` so the standalone test project configures. The
 multi-profile application integration is `Russianranger/esteria_android` branch
-`multi-profile`. Until CI builds it, this branch has no build or runtime evidence.
+`multi-profile`.
+
+Since Esteria `514db5e`, `WoW/Common/ComponentCore/MountCustomize.cpp` calls the Retail
+library unconditionally, so an Esteria client links only with
+`WOWDECOMP_RETAIL_ASSETS=ON`. The ARM64 workflow therefore configures this branch with
+Retail enabled; the local offline policy still refuses online CASC storage.
 
 ## Selected path
 

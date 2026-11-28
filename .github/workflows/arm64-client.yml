@@ -75,6 +75,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           cmake -S . -B build/client -G "${{ matrix.generator }}" -A ${{ matrix.arch }}
+          -DWOWDECOMP_RETAIL_ASSETS=${{ github.ref == 'refs/heads/android/esteria' && 'ON' || 'OFF' }}
           -DWOWDECOMP_EXTENDED_LIMITS=ON
           -DWOWDECOMP_CONTAINER_SLOTS=254
           -DWOWDECOMP_QUEST_LOG_SLOTS=25
