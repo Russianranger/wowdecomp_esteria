@@ -21,6 +21,39 @@ library unconditionally, so an Esteria client links only with
 `WOWDECOMP_RETAIL_ASSETS=ON`. The ARM64 workflow therefore configures this branch with
 Retail enabled; the local offline policy still refuses online CASC storage.
 
+The replay needed four further fixes:
+
+- The `x86/` and ARM Visual Studio output-folder ignore rules had kept the vendored
+  zlib-ng 2.3.3 `arch/arm` and `arch/x86` sources out of Git. They are restored from the
+  2.3.3 tag, and `.gitignore` now makes an exception for them.
+- `Engine/Source/Retail/PackedArchives.cpp` includes `windows.h` only on Windows. A
+  portable build reports root `patch-*.MPQ` archives as unreadable; the Windows client
+  reads them through StormLib.dll.
+- The Retail tests follow current Esteria rules: Kyrian (75) and Ethereal skip the
+  bare-feet rule, mount kit attachment `-2` (body-centred) is valid so the rejected row
+  uses `-3`, and the test cleans up the `44.bin` it writes.
+- `Vulkan/Effects.cpp` now reaches `CGxDeviceVulkan` through `g_theGxDevicePtr`, so the
+  device-free Vulkan fixtures leave it out, as they leave out `Log.cpp`. The fixture step
+  now fails when a fixture does not build. Before, it reported only the final `ctest`.
+
+Evidence at `32a2b2e`: run
+[`46090774962`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46090774962)
+passed both portable jobs, the x64 and ARM64 Windows builds with their native
+qualification steps, and the native Linux ARM64 Wine job with the esteria_android harness
+at `0146ca89`. The Wine job reported true for the codec, Vulkan presentation, texture
+lifecycle and engine-frame readback, client entry, offline boundaries, loopback transport,
+Grunt against the synthetic peer, and FMOD PCM transport. As on every runner, it reported
+`androidRuntimeQualified=false`.
+[Wine evidence artifact 15242046376](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46090774962/artifacts/15242046376).
+The Retail-enabled complete client built for ARM64 and x64 at `3018ba5` in run
+[`46087122207`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46087122207).
+No client or engine source has changed since then.
+
+The graphics flags come from the fixture executables on the runner's software Vulkan
+adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
+Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45
+new opcodes against a server, or any run on Android or the Thor.
+
 ## Selected path
 
 First build the reconstructed source as a **Windows ARM64 executable**, retaining
