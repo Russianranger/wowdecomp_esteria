@@ -24,7 +24,9 @@ if(VULKAN_TEXTURE_DEVICE_TEST OR VULKAN_PRESENT_DEVICE_TEST)
         message(FATAL_ERROR "Device fixtures exercise the Windows Vulkan backend; build Windows binaries")
     endif()
     file(GLOB_RECURSE TIER "${REPO}/Engine/Source/Gx/CGxDeviceVulkan/Vulkan/*.cpp")
-    list(FILTER TIER EXCLUDE REGEX "/Log.cpp$")
+    # Effects.cpp (GxEffects) reaches the CGxDeviceVulkan device through g_theGxDevicePtr for engine
+    # textures and the shader folder. These fixtures build the device-free tier only and draw no effects.
+    list(FILTER TIER EXCLUDE REGEX "/(Log|Effects)\\.cpp$")
     add_library(vulkan_fixture_backend OBJECT ${TIER})
     target_compile_features(vulkan_fixture_backend PUBLIC cxx_std_20)
     target_include_directories(vulkan_fixture_backend PUBLIC "${REPO}" "${REPO}/ThirdParty/vulkan-headers")

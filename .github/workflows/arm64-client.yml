@@ -108,7 +108,10 @@ jobs:
         if: ${{ !cancelled() && steps.runtime_manifest.outcome == 'success' }}
         run: |
           cmake -S Tools/VulkanTests -B build/vulkan -G "${{ matrix.generator }}" -A ${{ matrix.arch }} -DVULKAN_TEXTURE_DEVICE_TEST=ON -DVULKAN_PRESENT_DEVICE_TEST=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The Wine job needs both device fixtures, so a failed link must fail here, not after ctest passes.
           cmake --build build/vulkan --config Release --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir build/vulkan -C Release --output-on-failure -R '^(texture_registry|compressed_clear)$'
       - name: Exercise actual client entry, offline policy, transport and Grunt SRP
         if: ${{ !cancelled() && steps.runtime_manifest.outcome == 'success' }}
