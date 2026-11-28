@@ -4,6 +4,18 @@ Starting client revision: `800cdd272269570a9776d0c170e4828605fc1218` (Esteria ti
 Development branch: `android/arm64-port`. Application integration belongs to
 `Russianranger/esteria_android`, branch `android/client-server`.
 
+**`android/esteria`** carries this port onto the current Esteria client. It starts at
+Esteria `dc9d0a529a98ae61cc624da5eba9d12371852a33` (2026-11-24, 124 commits after the
+starting revision) and replays, with `cherry picked from` provenance, the 23 port commits
+up to `471ee42f`, the five later `android/arm64-port` commits and the three `non-custom`
+fixes (BC block uploads, winevulkan buffer release, short MPQ reads). Two conflicts were
+resolved: `Schema.generated.inc` records the LF hash of Esteria's new `structures.xml`,
+matching the `eol=lf` rule this port adds; `cmake/RetailAssets.cmake` keeps Esteria's
+WinINet range fetch for Windows and the portable parser copy elsewhere, with every path
+relative to `RETAIL_CLIENT_ROOT` so the standalone test project configures. The
+multi-profile application integration is `Russianranger/esteria_android` branch
+`multi-profile`. Until CI builds it, this branch has no build or runtime evidence.
+
 ## Selected path
 
 First build the reconstructed source as a **Windows ARM64 executable**, retaining

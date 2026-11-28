@@ -1,7 +1,7 @@
 name: Reconstructed client ARM64
 on:
   push:
-    branches: [android/arm64-port, non-custom]
+    branches: [android/arm64-port, non-custom, android/esteria]
   pull_request:
     branches: [Esteria]
   workflow_dispatch:

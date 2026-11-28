@@ -2,7 +2,7 @@ name: Retail-enabled complete reconstructed client
 on:
   workflow_dispatch:
   push:
-    branches: [android/arm64-port]
+    branches: [android/arm64-port, android/esteria]
     paths:
       - '.github/workflows/retail-client.yml'
       - 'cmake/RetailAssets.cmake'
