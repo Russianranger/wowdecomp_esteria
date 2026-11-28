@@ -424,3 +424,7 @@ __pycache__/
 /state/goldshire-inn-export-20261117
 /state/inn-hang-20261117
 /state/spell-emote-wheel-20261121-041126
+
+# zlib-ng 2.3.3 architecture sources are vendored code, not Visual Studio output folders.
+!ThirdParty/zlib-ng/arch/arm/
+!ThirdParty/zlib-ng/arch/x86/
