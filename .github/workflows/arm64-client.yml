@@ -78,7 +78,7 @@ jobs:
           -DWOWDECOMP_RETAIL_ASSETS=${{ github.ref == 'refs/heads/android/esteria' && 'ON' || 'OFF' }}
           -DWOWDECOMP_EXTENDED_LIMITS=ON
           -DWOWDECOMP_CONTAINER_SLOTS=254
-          -DWOWDECOMP_QUEST_LOG_SLOTS=25
+          -DWOWDECOMP_QUEST_LOG_SLOTS=${{ github.ref == 'refs/heads/android/esteria' && '1000' || '25' }}
           -DWOWDECOMP_MAX_CLASSES=32
           -DWOWCLIENT_CRASH_LOG=ON
       - name: Compile complete client
@@ -99,6 +99,7 @@ jobs:
           --revision "${{ github.sha }}"
           --build-id "${{ github.run_id }}.${{ github.run_attempt }}"
           --descriptor-manifest build/client/generated/limits/limits.json
+          --quest-slots ${{ github.ref == 'refs/heads/android/esteria' && '1000' || '25' }}
       - name: Exercise packaged movie DLL on the native Windows runner
         if: ${{ !cancelled() && steps.runtime_manifest.outcome == 'success' }}
         run: >-
@@ -174,7 +175,8 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Russianranger/esteria_android
-          ref: 0146ca89307eb3c00c09b7fbecdf3e301bd9bd53
+          # 0146ca89 plus acceptance of the Esteria 1000-quest protocol (branch harness/esteria-quest-slots).
+          ref: 1e5b153989c67433a47a45a96dc0cac0340598ef
           path: integration
       - name: Checkout this exact client's committed synthetic auth peer
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

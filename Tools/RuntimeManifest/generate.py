@@ -17,6 +17,9 @@ import tempfile
 
 MACHINES = {"x64": 0x8664, "ARM64": 0xAA64}
 PROTOCOL = {"build": 12340, "container_slots": 254, "quest_slots": 25, "max_class_id": 32}
+# Quest capacities a build may declare. 1000 pairs with EsteriaWoW servers from 2026-11-20
+# (MAX_QUEST_LOG_SIZE 1000, shifted player fields, uint16 abandon slot); 25 is stock.
+QUEST_SLOT_PROFILES = (25, 1000)
 CAPABILITIES = {"local_account_handoff": {
     "version": 1, "flag": "--local-login", "requires": ["--local-offline"],
     "filename": "Esteria-local-login.bin", "format": "ESTLOGN1", "bytes": 57,
@@ -162,7 +165,7 @@ def inspect_file(path, architecture, expected_dll):
     return {"name": path.name, "size": total, "sha256": digest.hexdigest(), "pe": pe, "imports": imports}
 
 
-def descriptor_info(path):
+def descriptor_info(path, protocol=PROTOCOL):
     with path.open("rb") as stream:
         data = stream.read(MAX_DESCRIPTOR_BYTES + 1)
     require(len(data) <= MAX_DESCRIPTOR_BYTES, "descriptor manifest exceeds bounded limit")
@@ -171,19 +174,21 @@ def descriptor_info(path):
     except (ValueError, UnicodeError, RecursionError) as error:
         raise ManifestError("invalid descriptor manifest JSON") from error
     require(isinstance(manifest, dict), "descriptor manifest must be an object")
-    for key, expected in PROTOCOL.items():
+    for key, expected in protocol.items():
         require(type(manifest.get(key)) is int and manifest[key] == expected,
                 f"descriptor manifest {key} must equal {expected}")
     return {"name": path.name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def generate(directory, architecture, revision, build_id, descriptor_manifest):
+def generate(directory, architecture, revision, build_id, descriptor_manifest, quest_slots=25):
     require(architecture in MACHINES, "architecture must be x64 or ARM64")
     require(re.fullmatch(r"[0-9a-fA-F]{40}", revision) is not None, "revision must be a full 40-digit commit SHA")
     require(0 < len(build_id) <= 128 and all(32 <= ord(char) <= 126 for char in build_id),
             "build ID must contain 1..128 printable ASCII characters")
+    require(quest_slots in QUEST_SLOT_PROFILES, "quest slots must be 25 (stock) or 1000 (Esteria server)")
+    protocol = dict(PROTOCOL, quest_slots=quest_slots)
     directory = Path(directory)
-    descriptor = descriptor_info(Path(descriptor_manifest))
+    descriptor = descriptor_info(Path(descriptor_manifest), protocol)
     files = [inspect_file(directory / name, architecture, dll)
              for name, dll in (("WowClient64.exe", False), ("XvidDecoder.dll", True))]
     require("xviddecoder.dll" in {name.casefold() for name in files[0]["imports"]},
@@ -191,7 +196,7 @@ def generate(directory, architecture, revision, build_id, descriptor_manifest):
     manifest = {"schema_version": 1, "component": "esteria-reconstructed-client",
                 "evidence": "build-only", "architecture": architecture,
                 "source_revision": revision.lower(), "build_id": build_id,
-                "protocol": dict(PROTOCOL), "capabilities": CAPABILITIES,
+                "protocol": protocol, "capabilities": CAPABILITIES,
                 "descriptor_manifest": descriptor, "files": files}
     temporary = None
     try:
@@ -216,9 +221,12 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--build-id", required=True)
     parser.add_argument("--descriptor-manifest", type=Path, required=True)
+    parser.add_argument("--quest-slots", type=int, default=25, choices=QUEST_SLOT_PROFILES,
+                        help="declared quest capacity; must equal the generated descriptors")
     args = parser.parse_args()
     try:
-        generate(args.directory, args.architecture, args.revision, args.build_id, args.descriptor_manifest)
+        generate(args.directory, args.architecture, args.revision, args.build_id, args.descriptor_manifest,
+                 args.quest_slots)
     except (OSError, ManifestError) as error:
         parser.exit(1, f"runtime manifest: {error}\n")
     print(args.directory / "client-build.json")

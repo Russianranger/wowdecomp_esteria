@@ -49,6 +49,16 @@ The Retail-enabled complete client built for ARM64 and x64 at `3018ba5` in run
 [`46087122207`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46087122207).
 No client or engine source has changed since then.
 
+**Quest capacity.** EsteriaWoW from 2026-11-20 sets `MAX_QUEST_LOG_SIZE` to 1000 and
+shifts every later player field by 4875 dwords (see `docs/uncaps.md`), so a 25-slot client
+does not match it. This branch therefore builds with `WOWDECOMP_QUEST_LOG_SLOTS=1000`
+(254 containers, 32 classes), and `Tools/RuntimeManifest/generate.py --quest-slots` records
+the declared capacity, which must equal the generated descriptors. At 1000 slots the
+generated player layout matches EsteriaWoW `ccb64f09` field for field after the quest log
+(6201 active-player dwords, 194 update masks). The Wine job uses esteria_android
+`harness/esteria-quest-slots` `1e5b153`: harness `0146ca89` plus acceptance of the
+1000-slot protocol. Other branches keep 25.
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45

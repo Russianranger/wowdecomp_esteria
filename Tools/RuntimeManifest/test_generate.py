@@ -188,6 +188,15 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(generate.ManifestError, key):
                 self.run_generator()
 
+    def test_declared_quest_capacity_must_match_descriptors(self):
+        self.descriptors.write_text(json.dumps(dict(generate.PROTOCOL, quest_slots=1000)), encoding="utf-8")
+        manifest = self.run_generator(quest_slots=1000)
+        self.assertEqual(manifest["protocol"], dict(generate.PROTOCOL, quest_slots=1000))
+        with self.assertRaisesRegex(generate.ManifestError, "quest_slots must equal 25"):
+            self.run_generator()
+        with self.assertRaisesRegex(generate.ManifestError, "25 \\(stock\\) or 1000"):
+            self.run_generator(quest_slots=26)
+
     def test_descriptor_json_is_bounded(self):
         for data in (b"[]", b"{", b" " * (generate.MAX_DESCRIPTOR_BYTES + 1)):
             self.descriptors.write_bytes(data)
