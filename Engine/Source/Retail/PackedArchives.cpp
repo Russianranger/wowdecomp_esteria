@@ -1,6 +1,8 @@
 #include "Engine/Source/Retail/PackedArchives.h"
 #include <algorithm>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace Retail {
 namespace {
@@ -18,6 +20,7 @@ std::filesystem::path DataRoot(std::filesystem::path path) {
     return {};
 }
 }
+#ifdef _WIN32
 struct PackedArchives::Impl {
     HMODULE module = nullptr;
     std::vector<HANDLE> archives;
@@ -110,4 +113,32 @@ int PackedArchives::Read(const char* name, std::vector<uint8_t>& bytes, std::str
     }
     return 0;
 }
+#else
+// Packed root patch-*.MPQ originals are read through the client's Windows StormLib.dll.
+// Portable builds (the host test project) report that explicitly when such archives
+// exist; without packed archives there is nothing to read on any platform.
+struct PackedArchives::Impl {};
+PackedArchives::PackedArchives() = default;
+PackedArchives::~PackedArchives() = default;
+
+bool PackedArchives::Open(const std::filesystem::path& configDirectory,
+    const std::filesystem::path& sourcePath, std::string& error) {
+    auto data = DataRoot(configDirectory);
+    if (data.empty()) data = DataRoot(sourcePath);
+    if (data.empty() || !std::filesystem::is_directory(data)) return true;
+    for (const auto& file : std::filesystem::directory_iterator(data)) {
+        const auto name = Lower(file.path().filename().wstring());
+        if (file.is_regular_file() && name.compare(0, 6, L"patch-") == 0
+            && Lower(file.path().extension().wstring()) == L".mpq") {
+            error = "Packed asset archives are read only by the Windows client's StormLib.dll";
+            return false;
+        }
+    }
+    return true;
+}
+
+int PackedArchives::Read(const char*, std::vector<uint8_t>&, std::string&, uint32_t*) {
+    return 0;
+}
+#endif
 }
