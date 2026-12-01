@@ -59,6 +59,13 @@ generated player layout matches EsteriaWoW `ccb64f09` field for field after the 
 `harness/esteria-quest-slots` `1e5b153`: harness `0146ca89` plus acceptance of the
 1000-slot protocol. Other branches keep 25.
 
+**Interface signatures.** Esteria's patch archives replace GlueXML and FrameXML, so a client
+built with the stock `.toc.sig` and MPQ file-signature checks stops at the login screen with
+"Your login interface files are corrupt" (owner Thor report on esteria_android v38). Esteria's
+own Windows builds turn the checks off; this branch therefore configures
+`WOWDECOMP_DISABLE_SIGNATURE_CHECKS=ON` in both client workflows. Other branches, and the
+stock application profile, keep the signed interface checks.
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45

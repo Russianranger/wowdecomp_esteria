@@ -80,6 +80,7 @@ jobs:
           -DWOWDECOMP_CONTAINER_SLOTS=254
           -DWOWDECOMP_QUEST_LOG_SLOTS=${{ github.ref == 'refs/heads/android/esteria' && '1000' || '25' }}
           -DWOWDECOMP_MAX_CLASSES=32
+          -DWOWDECOMP_DISABLE_SIGNATURE_CHECKS=${{ github.ref == 'refs/heads/android/esteria' && 'ON' || 'OFF' }}
           -DWOWCLIENT_CRASH_LOG=ON
       - name: Compile complete client
         id: build_client
