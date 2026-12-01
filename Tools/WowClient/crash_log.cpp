@@ -1,3 +1,4 @@
+#include <atomic>
 #include <csignal>
 #include <exception>
 #include <windows.h>
@@ -132,8 +133,15 @@ static void LogStack(CONTEXT* context) {
 #endif
 }
 
+// The stall watch reads a suspended thread's Lua frames under __try (stall_watch.cpp); those are not crashes.
+extern std::atomic<DWORD> g_stallWatchProbeThread;
+
 static LONG CALLBACK FirstChanceHandler(EXCEPTION_POINTERS* info) {
     DWORD code = info->ExceptionRecord->ExceptionCode;
+
+    if (GetCurrentThreadId() == g_stallWatchProbeThread.load()) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
 
     if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION || code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_PRIV_INSTRUCTION || code == EXCEPTION_BREAKPOINT || code == EXCEPTION_ARRAY_BOUNDS_EXCEEDED || code == EXCEPTION_IN_PAGE_ERROR || code == 0xC0000409 || code == 0xC0000374) {
         char where[MAX_PATH + 32];

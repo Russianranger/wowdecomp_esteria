@@ -1,6 +1,9 @@
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include "Engine/Source/Services/AsyncFile.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "Engine/Source/Base/Prop.h"
 #include "Engine/Source/BlizzardCore/SFile2-Core.h"
 #include "Engine/Source/Event/Event.h"
@@ -145,6 +148,7 @@ int32_t AsyncFileReadPollHandler(const void* data, void* param) {
         g_queueLock.Leave();
         reinterpret_cast<void (*)(void*)>(object->m_userPostloadCallback)(object->m_userArg);
         s_progressCount--;
+        Esteria::LoadWatch::Tick();  // Not in the original: a finished read is progress for the stall watch.
 
         if (OsGetAsyncTimeMs() - start > s_handlerTimeout) {
             break;
@@ -284,6 +288,8 @@ void AsyncFileReadWait(CAsyncObject* object) {
 
     if (object->m_isProcessed) {
         g_queueLock.Leave();
+        // Not in the original: leave the wait as it was entered, or the next wait fails as "s_waiting != FALSE".
+        s_waiting--;
         return;
     }
 
@@ -303,6 +309,7 @@ void AsyncFileReadWait(CAsyncObject* object) {
     char name[256];
     SFile::GetActualFileName(object->m_file, name, sizeof(name));
     DebugLog("AsyncFileReadWait():%s\n", name);
+    Esteria::LoadWatch::waitRead.Set(name);  // Not in the original: what the stall watch reports as waited for.
 
     if (s_ingameStartCallback) {
         s_ingameStartCallback();
@@ -322,6 +329,7 @@ void AsyncFileReadWait(CAsyncObject* object) {
         OsSleep(1);
     } while (true);
 
+    Esteria::LoadWatch::waitRead.Clear();
     s_waiting--;
 }
 
@@ -407,6 +415,10 @@ uint32_t STORMAPI AsyncFileReadThread(void* param) {
     CAsyncQueue* queue = thread->m_queue;
     PropSelectContext(s_propContext);
 
+    // Not in the original: what this thread reads, for the stall watch.
+    static std::atomic<uint32_t> s_readers{0};
+    Esteria::LoadWatch::Label& reading = Esteria::LoadWatch::reading[std::min<uint32_t>(s_readers++, 2)];
+
     while (AsyncFileRead::s_shutdownEvent.Wait(0)) {
         uint32_t count = 0;
 
@@ -435,6 +447,12 @@ uint32_t STORMAPI AsyncFileReadThread(void* param) {
             thread->m_currentObject = object;
             g_queueLock.Leave();
 
+            {
+                char readName[256];
+                SFile::GetActualFileName(object->m_file, readName, sizeof(readName));
+                reading.Set(readName);
+            }
+
             for (int32_t retries = 10; retries; ) {
                 if (SFile::IsStreamingMode() && object->m_file->m_type) {
                     SFile::MakeFileLocal(object->m_file, (object->m_priority > 127) + 1, true);
@@ -453,6 +471,7 @@ uint32_t STORMAPI AsyncFileReadThread(void* param) {
                 }
             }
 
+            reading.Clear();
             g_queueLock.Enter();
             s_asyncFileReadPostList.LinkToTail(object);
             thread->m_currentObject = nullptr;

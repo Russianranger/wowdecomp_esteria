@@ -28,6 +28,7 @@
 #include "Engine/Source/Storm/Source/MD5.h"
 #include "Engine/Source/lua-5.1/src/lua.h"
 #include "Engine/Source/Frame/RetailXML.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "WoW/Source/Extension/ExtensionMgr.h"
 
 // STATIC: 0x00AF5718
@@ -508,6 +509,9 @@ int32_t FrameXML_ProcessFile(const char* filename, const char* wrapper, MD5_CTX*
         filename = cleanPath;
     }
 
+    // Not in the original: which file the interface is loading, for the stall watch and the load trace.
+    Esteria::LoadWatch::Scope loading(Esteria::LoadWatch::uiFile, "file", filename);
+
     const char* extension = SStrChrR(const_cast<char*>(filename), '.');
 
     if (extension && !SStrCmpI(extension, ".lua", STORM_MAX_STR)) {
@@ -580,6 +584,8 @@ int32_t FrameXML_ProcessFile(const char* filename, const char* wrapper, MD5_CTX*
                         SStrCopy(scriptPath, file, sizeof(scriptPath));
                     }
 
+                    // Not in the original: as for the files above.
+                    Esteria::LoadWatch::Scope loadingScript(Esteria::LoadWatch::uiFile, "file", scriptPath);
                     FrameScript_ExecuteFile(scriptPath, wrapper, md5, &fileStatus);
                 }
 

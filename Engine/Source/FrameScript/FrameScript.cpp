@@ -13,6 +13,7 @@
 #include "Engine/Source/lua-5.1/src/lmemPool.h"
 #include "Engine/Source/lua-5.1/src/lua.h"
 #include "Engine/Source/lua-5.1/src/lualib.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "WoW/Source/Extension/ExtensionMgr.h"
 
 // STATIC: 0x00D3F780
@@ -1110,6 +1111,15 @@ static int32_t FrameScript_HandleError(lua_State* L) {
     const char* message = lua_tostring(L, -1);
     const char* marker = SStrStr(message, "*:");
     const char* object = FrameScript_GetCurrentObject(L, 1);
+
+    // Not in the original: the first Lua errors in the interface load trace too (WOWCLIENT_UI_TRACE); an error
+    // in a handler that runs every frame would repeat without end, so only the first hundred.
+    static uint32_t s_tracedErrors;
+
+    if (Esteria::LoadWatch::TraceEnabled() && s_tracedErrors < 100) {
+        s_tracedErrors++;
+        Esteria::LoadWatch::Trace("lua error%s%s: %s", object ? " in " : "", object ? object : "", message ? message : "?");
+    }
 
     if (marker && object) {
         lua_pushlstring(L, message, marker - message);

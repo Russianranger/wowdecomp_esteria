@@ -13,6 +13,7 @@
 #include "Engine/Source/Os/System.h"
 #include "Engine/Source/Os/Time.h"
 #include "Engine/Source/Os/TimeManager.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "Engine/Source/Scrn/Layer.h"
 #include "Engine/Source/Scrn/Scrn.h"
 #include "Engine/Source/SoundEngine/SoundEngine.h"
@@ -155,6 +156,8 @@ static int32_t CaptureScreen() {
 // VERIFY: 52c6418c manual
 // OFFSET: 0x004A8720
 static int32_t OnPaint(const void* data, void* param) {
+    Esteria::LoadWatch::Tick();  // Not in the original: the main loop painting is progress for the stall watch.
+
     if (GxHasContext() && GxIsWindowVisible()) {
         // Not in the original: nothing of this frame is drawn yet.
         sExtensionMgr->OnFrameBegin(s_elapsedSec);

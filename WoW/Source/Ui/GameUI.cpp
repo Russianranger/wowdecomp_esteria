@@ -1,4 +1,5 @@
 #include "GameUI.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "WoW/Source/DB/Rec/FileDataRec.h"
 #include "WoW/Source/DB/Rec/MovieFileDataRec.h"
 #include "WoW/Source/DB/Rec/MovieRec.h"
@@ -1673,6 +1674,26 @@ int32_t CGGameUI::CanPerformAction(uint32_t action) {
     return 1;
 }
 
+// Not in the original: the steps of the interface load, for the stall watch and the load trace
+// (Engine/Source/Platform/LoadWatch.h); nullptr when the load is done.
+static void UiLoadStage(const char* stage) {
+    static uint32_t s_start;
+
+    if (!stage) {
+        Esteria::LoadWatch::Trace("stage done in %u ms", Esteria::LoadWatch::NowMs() - s_start);
+        Esteria::LoadWatch::uiStage.Clear();
+        return;
+    }
+
+    if (!Esteria::LoadWatch::uiStage.active.load()) {
+        s_start = Esteria::LoadWatch::NowMs();
+    }
+
+    Esteria::LoadWatch::uiStage.Set(stage);
+    Esteria::LoadWatch::Tick();
+    Esteria::LoadWatch::Trace("stage %s", stage);
+}
+
 // VERIFY: a126fb23 manual
 // OFFSET: 0x0052A980
 void CGGameUI::InitializeFrameXML() {
@@ -1778,6 +1799,7 @@ void CGGameUI::InitializeFrameXML() {
 
     FrameXML_RegisterLoadProgressCallback(LoadingScreenXMLCallback, nullptr, LoadAddOnFileCount() + numFiles);
     FrameXML_FreeHashNodes();
+    UiLoadStage("FrameXML");
     FrameXML_CreateFrames("Interface\\FrameXML\\FrameXML.toc", nullptr, &md5, &status);
 
     if (SFile::FileExistsEx("Interface\\FrameXML\\Bindings.xml", 1)) {
@@ -1808,18 +1830,25 @@ void CGGameUI::InitializeFrameXML() {
     CursorInitializeOptions();
     DistanceInitializeOptions();
     BugReportRegister();
+    UiLoadStage("built-in add-ons");
     LoadBuiltinAddOns(&status);
+    UiLoadStage("add-ons");
     LoadAddOns(&status);
     FrameXML_RegisterLoadProgressCallback(nullptr, nullptr, 0);
+    UiLoadStage("game interface");
     CGGameUI::Initialize();
+    UiLoadStage("saved variables");
     LoadSavedVariables(&status);
+    UiLoadStage("account data");
     LoadAccountData(6, LoadPlacedFrames, nullptr);
     LoadAccountVariables();
+    UiLoadStage("bindings, macros and chat");
     CGUIBindings::LoadBindings();
     CGUIMacros::Initialize();
     CGUIMacros::LoadMacros();
     CGChat::LoadChatSettings();
     CSimpleScriptManager::Create();
+    UiLoadStage("display size");
 
     CSizeEvent sizeEvent;
     sizeEvent.m_data.m_w = static_cast<int32_t>(windowRect.maxX - windowRect.minX);
@@ -1832,11 +1861,13 @@ void CGGameUI::InitializeFrameXML() {
     g_theGxDevicePtr->AddTextureRecreationCallback(UpdateAllPortraits);
 
     if (ClntObjMgrGetActivePlayer()) {
+        UiLoadStage("enter world");
         CGGameUI::EnterWorld();
     }
 
     CGChat::Resume();
     CGGameUI::m_currentlyReloadingUI = 0;
+    UiLoadStage(nullptr);
 }
 
 // VERIFY: 12c281d2 auto

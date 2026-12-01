@@ -9,6 +9,7 @@
 #include "Engine/Source/ConsoleBase/ConsoleVar.h"
 #include "Engine/Source/FrameScript/FrameScript.h"
 #include "Engine/Source/Os/OsFile.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "Engine/Source/Storm/H/storm.h"
 #include "Engine/Source/FrameXML/FrameXML.h"
 #include "Engine/Source/FrameXML/LoadXML.h"
@@ -1026,6 +1027,9 @@ bool LoadAddOn(const char* name, bool demandLoad, CStatus* status) {
 
     addon->m_loading = true;
 
+    // Not in the original: which add-on the interface is loading, for the stall watch and the load trace.
+    Esteria::LoadWatch::Scope loadingAddOn(Esteria::LoadWatch::addOn, "addon", addonName);
+
     for (uint32_t i = 0; i < addon->m_optionalDeps.Count(); i++) {
         LoadAddOn(addon->m_optionalDeps[i], true, status);
     }
@@ -1081,6 +1085,19 @@ bool LoadAddOn(const char* name, bool demandLoad, CStatus* status) {
             addonStatus.Prepend(STATUS_INFO, "Loading add-on %s", addonName);
         }
 
+        // Not in the original: the add-on's warnings and errors in the load trace too (Logs/FrameXML.log is
+        // only written when the interface shuts down).
+        if (Esteria::LoadWatch::TraceEnabled() && addonStatus.m_highestSeverity > STATUS_INFO) {
+            uint32_t shown = 0;
+
+            for (CStatus::STATUSENTRY* entry = addonStatus.m_statusList.Head(); entry && shown < 24; entry = addonStatus.m_statusList.Next(entry)) {
+                if (entry->m_severity > STATUS_INFO && entry->m_text) {
+                    Esteria::LoadWatch::Trace("addon %s: %s", addonName, entry->m_text);
+                    shown++;
+                }
+            }
+        }
+
         status->Add(addonStatus);
 
         uint8_t digest[16];
@@ -1104,6 +1121,7 @@ bool LoadAddOn(const char* name, bool demandLoad, CStatus* status) {
     }
 
     addon->m_loaded = true;
+    Esteria::LoadWatch::Trace("addon %s: ADDON_LOADED", addonName);
     FrameScript_SignalEvent(SCRIPT_EVENT_ADDON_LOADED, "%s", addonName);
 
     for (uint32_t i = 0; i < addon->m_loadWithMe.Count(); i++) {

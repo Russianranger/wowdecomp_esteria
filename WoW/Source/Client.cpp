@@ -6,6 +6,7 @@
 #include "Engine/Source/Base/Base.h"
 #include "Engine/Source/Base/CmdLine.h"
 #include "Engine/Source/Platform/LocalAccountHandoff.h"
+#include "Engine/Source/Platform/LoadWatch.h"
 #include "Engine/Source/BlizzardCore/OggDecompress.h"
 #include "Engine/Source/BlizzardCore/SFile2-Core.h"
 #include "Engine/Source/BlizzardCore/Source/Packages/Streaming/Manifests.h"
@@ -1306,7 +1307,11 @@ void ClientInitializeGame(uint32_t mapId, C3Vector position) {
     SI2::InitZoneSoundsHandler();
     SI2::InitZoneIntros();
     LootInitialize();
+    Esteria::LoadWatch::Trace("game: interface");
     CGGameUI::InitializeGame();
+    // Not in the original: past the interface, for the stall watch and the load trace.
+    Esteria::LoadWatch::uiStage.Set("game systems");
+    Esteria::LoadWatch::Trace("game: systems");
     CGWorldFrame::GetActiveCamera()->m_position = position;
     WorldTextInitialize();
     PlayerNameInitialize();
@@ -1359,7 +1364,11 @@ void ClientInitializeGame(uint32_t mapId, C3Vector position) {
 
     // Not in the original: the interface is loaded; the time from here to OnMapLoaded is the map's (Extensions.log).
     sExtensionMgr->Log("Client: interface loaded, loading map %u", mapId);
+    Esteria::LoadWatch::uiStage.Set("map");
+    Esteria::LoadWatch::Trace("game: map %u", mapId);
     CWorld::LoadMap(map->m_directory, &position, mapId, 1);
+    Esteria::LoadWatch::uiStage.Clear();
+    Esteria::LoadWatch::Trace("game: map loaded");
     AsyncFileReadSetProgressCallback(nullptr, nullptr);
     World::SetLoadProgressCallback(nullptr, nullptr);
 

@@ -16,7 +16,8 @@ endif ()
 option(WOWCLIENT_CRASH_LOG "Crash logger with console window and WowClient_crash.log (re/tools/build release mode turns it off)" ON)
 set(CLIENT_TOOL_SOURCES "")
 if (WOWCLIENT_CRASH_LOG)
-    list(APPEND CLIENT_TOOL_SOURCES crash_log.cpp)
+    # The stall watch and the interface load trace come with it; both stay off unless the environment asks.
+    list(APPEND CLIENT_TOOL_SOURCES crash_log.cpp stall_watch.cpp)
 endif ()
 
 add_executable(WowClient WIN32 ${CLIENT_SOURCES} ${CLIENT_PLATFORM_SOURCES} ${CLIENT_TOOL_SOURCES})

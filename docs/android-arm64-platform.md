@@ -69,6 +69,23 @@ stock application profile, keep the signed interface checks. Evidence at `f66e77
 configured the ARM64 and x64 clients with the option, built them and passed the native Linux
 ARM64 Wine job; esteria_android pins its ARM64 artifact 15450078989. Not yet run on the Thor.
 
+**Stall watch.** The Thor reached character selection on v39, then stayed on the loading
+screen after "Enter World": the last logged work was the add-on load (DragonUI's action bar
+textures), with nothing after it for nine minutes and no crash report. To see where such a stall
+sits, the crash logger now comes with `Tools/WowClient/stall_watch.cpp`, off unless the
+environment asks: `WOWCLIENT_STALL_WATCH=<s>` writes `Logs\WowClient_stall.log` when the
+main thread makes no progress (no painted frame, interface file or add-on, finished read;
+`Engine/Source/Platform/LoadWatch.h`) for that long: the interface stage, add-on and file,
+the read waited for, main-thread CPU use, its native stack (module+offset, named by the
+`symbolize.yml` workflow from the build's PDB) and its Lua stack, then all threads once.
+`WOWCLIENT_STALL_ABORT=<s>` stops a Lua script that keeps the main thread busy that long
+without progress, with a Lua error at its current line, so the interface goes on loading.
+`WOWCLIENT_UI_TRACE=1` writes `Logs\UILoad.log`: each load stage, add-on and file, slow
+ones with their time, add-on load errors and the first hundred Lua errors (account and
+character names in `WTF` paths are replaced by `*`). esteria_android sets all three for
+this profile's client. `AsyncFileReadWait` also leaves its wait counter balanced when the
+object was already processed (the next wait failed as "s_waiting != FALSE" otherwise).
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45

@@ -2,6 +2,8 @@ name: Reconstructed client ARM64
 on:
   push:
     branches: [android/arm64-port, non-custom, android/esteria]
+    # A symbolization request (symbolize.yml) changes no build input.
+    paths-ignore: ['.github/symbolize/**']
   pull_request:
     branches: [Esteria]
   workflow_dispatch:

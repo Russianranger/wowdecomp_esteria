@@ -1,0 +1,101 @@
+name: Symbolize client stack offsets
+# Names the functions behind WowClient64.exe+0x... offsets from a stall or crash report, with the PDB of the
+# exact build that produced them (the run and artifact the report's client revision came from).
+# Dispatch it with inputs, or push .github/symbolize/request.json:
+#   {"run_id": 123, "artifact": "client-ARM64-<commit>", "offsets": "WowClient64.exe+0x1234 ..."}
+on:
+  push:
+    branches: [android/esteria]
+    paths: ['.github/symbolize/request.json']
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run of "Reconstructed client ARM64" that built the reported client
+        required: true
+      artifact:
+        description: Artifact of that run holding the executable and its PDB (client-ARM64-<commit>)
+        required: true
+      offsets:
+        description: Offsets to name, as reported (WowClient64.exe+0x123ABC ...), separated by spaces or commas
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  symbolize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the request
+        if: github.event_name == 'push'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/symbolize
+      - name: Read the request
+        id: request
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          ARTIFACT: ${{ inputs.artifact }}
+          OFFSETS: ${{ inputs.offsets }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          if os.environ.get('RUN_ID'):
+              request = dict(run_id=os.environ['RUN_ID'], artifact=os.environ['ARTIFACT'], offsets=os.environ['OFFSETS'])
+          else:
+              with open('.github/symbolize/request.json', encoding='utf-8') as stream:
+                  request = json.load(stream)
+          run_id = str(request['run_id'])
+          artifact = request['artifact']
+          assert re.fullmatch(r'[0-9]{1,20}', run_id), 'run_id'
+          assert re.fullmatch(r'client-(ARM64|x64)-[0-9a-f]{40}', artifact), 'artifact'
+          offsets = ' '.join(re.findall(r'[A-Za-z0-9_.-]+\+0x[0-9A-Fa-f]+', request['offsets']))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'run_id={run_id}\nartifact={artifact}\noffsets={offsets}\n')
+              output.write('directory=bin/Win/' + ('ARM64' if '-ARM64-' in artifact else '') + '\n')
+          PY
+      - name: Download the reported build's binaries and PDB
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ steps.request.outputs.artifact }}
+          run-id: ${{ steps.request.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: artifact
+      - name: Name the offsets
+        env:
+          OFFSETS: ${{ steps.request.outputs.offsets }}
+          BINARIES: artifact/${{ steps.request.outputs.directory }}
+        run: |
+          set -euo pipefail
+          symbolizer="$(command -v llvm-symbolizer || true)"
+          if [ -z "$symbolizer" ]; then
+            for candidate in /usr/bin/llvm-symbolizer-*; do [ -x "$candidate" ] && symbolizer="$candidate"; done
+          fi
+          if [ -z "$symbolizer" ]; then
+            sudo apt-get update && sudo apt-get install --no-install-recommends -y llvm
+            symbolizer="$(command -v llvm-symbolizer)"
+          fi
+          "$symbolizer" --version | head -2
+          ls -la "$BINARIES"
+          exe="$BINARIES/WowClient64.exe"
+          test -f "$exe" && test -f "${exe%.exe}.pdb"
+          # Only offsets into the executable can be named here; Wine's own modules are listed as they are.
+          python3 - "$symbolizer" "$exe" <<'PY'
+          import os, re, subprocess, sys
+          symbolizer, exe = sys.argv[1], sys.argv[2]
+          for token in os.environ['OFFSETS'].split():
+              module, _, offset = token.partition('+0x')
+              offset = int(offset, 16)
+              if module.casefold() != 'wowclient64.exe':
+                  print(f'{token}: outside the executable')
+                  continue
+              # A return address points after its call; one byte back names the calling line.
+              lookup = offset - 1 if offset else offset
+              result = subprocess.run([symbolizer, '--obj=' + exe, '--relative-address', '--inlines', '--demangle',
+                                       hex(lookup)], capture_output=True, text=True, timeout=300)
+              print(f'{token}:')
+              for line in [line for line in result.stdout.splitlines() if line.strip()] or ['??']:
+                  print('    ' + line)
+              if result.returncode or result.stderr.strip():
+                  print('    (symbolizer: ' + result.stderr.strip()[:300] + ')')
+          PY
