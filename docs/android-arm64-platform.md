@@ -64,7 +64,10 @@ built with the stock `.toc.sig` and MPQ file-signature checks stops at the login
 "Your login interface files are corrupt" (owner Thor report on esteria_android v38). Esteria's
 own Windows builds turn the checks off; this branch therefore configures
 `WOWDECOMP_DISABLE_SIGNATURE_CHECKS=ON` in both client workflows. Other branches, and the
-stock application profile, keep the signed interface checks.
+stock application profile, keep the signed interface checks. Evidence at `f66e775`: run
+[`46570557469`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46570557469)
+configured the ARM64 and x64 clients with the option, built them and passed the native Linux
+ARM64 Wine job; esteria_android pins its ARM64 artifact 15450078989. Not yet run on the Thor.
 
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
