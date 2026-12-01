@@ -85,6 +85,12 @@ ones with their time, add-on load errors and the first hundred Lua errors (accou
 character names in `WTF` paths are replaced by `*`). esteria_android sets all three for
 this profile's client. `AsyncFileReadWait` also leaves its wait counter balanced when the
 object was already processed (the next wait failed as "s_waiting != FALSE" otherwise).
+Evidence at `dbc60c6`: run
+[`46702437150`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46702437150)
+built the ARM64 and x64 clients and passed the native Linux ARM64 Wine job (the watch stays
+off there); run [`46706377460`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46706377460)
+named `WowClient64.exe+0x400000` from that build's PDB. esteria_android v40 pins its ARM64
+artifact 15518930477. Not yet run on the Thor.
 
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
