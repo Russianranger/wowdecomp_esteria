@@ -7,6 +7,7 @@ on:
     paths:
       - 'Tools/PlatformTests/test_lua_errors.cpp'
       - 'Tools/PlatformTests/CMakeLists.txt'
+      - 'Tools/WowClient/arm64_unwind_fix.py'
       - '.github/workflows/lua-errors-wine.yml'
   workflow_dispatch:
 permissions:
@@ -48,6 +49,33 @@ jobs:
           # The client builds RelWithDebInfo (/Ob1): the same Lua sources inline differently, so their unwind data differs.
           cmake --build build/platform --config RelWithDebInfo --target test_lua_errors --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fix the unwind data of a copy
+        # Tools/WowClient/arm64_unwind_fix.py: epilog descriptions that cover a call (MSVC ARM64 shrink wrapping).
+        run: |
+          python --version
+          python -I Tools/WowClient/test_arm64_unwind_fix.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build/platform/RelWithDebInfoFixed | Out-Null
+          Copy-Item build/platform/RelWithDebInfo/test_lua_errors.exe, build/platform/RelWithDebInfo/test_lua_errors.pdb build/platform/RelWithDebInfoFixed/
+          python -I Tools/WowClient/arm64_unwind_fix.py build/platform/Release/test_lua_errors.exe
+          python -I Tools/WowClient/arm64_unwind_fix.py --fix build/platform/RelWithDebInfoFixed/test_lua_errors.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I Tools/WowClient/arm64_unwind_fix.py --check build/platform/RelWithDebInfoFixed/test_lua_errors.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Look for the compiler's shrink wrapping switches
+        continue-on-error: true
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Get-ChildItem "$vs\VC\Tools\MSVC" | ForEach-Object { "toolset $($_.Name)" }
+          foreach ($dll in Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter c2.dll | Where-Object { $_.FullName -match 'Hostarm64\\arm64' }) {
+            "== $($dll.FullName)"
+            $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
+            [regex]::Matches($text, '[\x20-\x7E]{4,}') | ForEach-Object { $_.Value } |
+              Where-Object { $_ -match '(?i)shrink|swrap|epilogonly|wrapping' } | Sort-Object -Unique | Select-Object -First 80
+            $wide = [System.Text.Encoding]::Unicode.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
+            [regex]::Matches($wide, '[\x20-\x7E]{4,}') | ForEach-Object { $_.Value } |
+              Where-Object { $_ -match '(?i)shrink|swrap|wrapping' } | Sort-Object -Unique | Select-Object -First 40
+          }
       - name: Run it on native Windows ARM64
         # Both configurations run and report; the Wine job runs whatever this finds.
         continue-on-error: true
@@ -62,10 +90,10 @@ jobs:
             $from = '0x{0:X}' -f ($base + $first)
             $to = '0x{0:X}' -f ($base + $last)
             "== $title`: dumpbin /disasm $from-$to $file"
-            & $dumpbin /nologo /disasm /range:$from,$to $file
+            & $dumpbin /nologo /disasm "/range:$from,$to" $file
           }
           $failed = 0
-          foreach ($config in 'Release', 'RelWithDebInfo') {
+          foreach ($config in 'Release', 'RelWithDebInfo', 'RelWithDebInfoFixed') {
             $exe = ".\build\platform\$config\test_lua_errors.exe"
             $out = & $exe
             $code = $LASTEXITCODE
@@ -92,6 +120,8 @@ jobs:
             build/platform/Release/test_lua_errors.pdb
             build/platform/RelWithDebInfo/test_lua_errors.exe
             build/platform/RelWithDebInfo/test_lua_errors.pdb
+            build/platform/RelWithDebInfoFixed/test_lua_errors.exe
+            build/platform/RelWithDebInfoFixed/test_lua_errors.pdb
           retention-days: 14
   wine:
     needs: build
@@ -128,9 +158,10 @@ jobs:
           mkdir -p "$root/test/home" "$root/test/prefix"
           cp "$tests/Release/test_lua_errors.exe" "$root/test/release.exe"
           cp "$tests/RelWithDebInfo/test_lua_errors.exe" "$root/test/relwithdebinfo.exe"
+          cp "$tests/RelWithDebInfoFixed/test_lua_errors.exe" "$root/test/relwithdebinfofixed.exe"
           timeout 300 bash "$guest" "$root" WINEDEBUG=-all /opt/wine/bin/wine wineboot.exe -u > "$out/wineboot.log" 2>&1
           echo "wineboot exit $?"
-          for build in release relwithdebinfo; do
+          for build in release relwithdebinfo relwithdebinfofixed; do
             for variant in device plain; do
               extra=FEX_DISABLETELEMETRY=1; [ "$variant" = device ] && extra=WINE_ANDROID_PRIVATE_PE_COPY=1
               timeout 120 bash "$guest" "$root" "$extra" WINEDEBUG=-all,err+all /opt/wine/bin/wine "/test/$build.exe" \
@@ -138,10 +169,6 @@ jobs:
               echo "$build $variant exit $?"
               cat "$out/$build-$variant.log"
             done
-            # The unwinder's own trace while the errors are raised (bounded).
-            timeout 60 bash "$guest" "$root" WINE_ANDROID_PRIVATE_PE_COPY=1 WINEDEBUG=-all,err+all,+seh,+unwind \
-              /opt/wine/bin/wine "/test/$build.exe" 2>&1 | head -c 4000000 > "$out/$build-seh.log"
-            echo "$build seh trace bytes $(wc -c < "$out/$build-seh.log")"
           done
           timeout 30 bash "$guest" "$root" /opt/wine/bin/wineserver -k || true
           EOS
@@ -150,10 +177,6 @@ jobs:
             bash "$RUNNER_TEMP/run.sh" "$RUNNER_TEMP/wine/rootfs" "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/test" \
             "$RUNNER_TEMP/guest.sh"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/out"
-          for build in release relwithdebinfo; do
-            echo "--- $build: last 150 lines of the unwinder trace"
-            tail -150 "$RUNNER_TEMP/out/$build-seh.log"
-          done
       - name: Compare the device Wine's unwinding sources with upstream wine-10.13
         if: always()
         env:

@@ -199,9 +199,16 @@ void PrintWalk(const char* why) {
         const WalkFrame& frame = s_walk[i];
         char name[400];
         Describe(frame.pc - (i ? kCallSize : 0), name, sizeof(name));
-        std::printf("  %s#%d pc +0x%llX sp 0x%llX fn 0x%lX unwind 0x%08lX%s %s\n", i == s_walkProblemFrame ? "*" : " ",
-                    i, frame.imageBase ? frame.pc - frame.imageBase : frame.pc, frame.sp, frame.begin, frame.unwind,
-                    frame.entry ? "" : " (no entry)", name);
+        char module[MAX_PATH] = {};
+
+        if (frame.imageBase) {
+            GetModuleFileNameA(reinterpret_cast<HMODULE>(frame.imageBase), module, sizeof(module));
+        }
+
+        const char* file = std::strrchr(module, '\\');
+        std::printf("  %s#%d %s+0x%llX sp 0x%llX fn 0x%lX unwind 0x%08lX%s %s\n", i == s_walkProblemFrame ? "*" : " ",
+                    i, file ? file + 1 : module, frame.imageBase ? frame.pc - frame.imageBase : frame.pc, frame.sp,
+                    frame.begin, frame.unwind, frame.entry ? "" : " (no entry)", name);
     }
 
     if (s_walkProblemFrame >= 0) {
@@ -226,14 +233,23 @@ void WalkFrom(CONTEXT context, ULONG_PTR low, ULONG_PTR high) {
         }
 
         DWORD64 imageBase = 0;
+#if defined(_M_ARM64)
+        // As Windows and Wine (virtual_unwind) do: a frame unwound to a call is looked up and unwound at the call
+        // instruction, so an epilog description that covers the call applies to it.
+        const DWORD64 controlPc = (i || (context.ContextFlags & CONTEXT_UNWOUND_TO_CALL)) ? pc - kCallSize : pc;
+        PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(controlPc, &imageBase, nullptr);
+#else
+        const DWORD64 controlPc = pc;
         PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(i ? pc - kCallSize : pc, &imageBase, nullptr);
+#endif
         s_walk[s_walkCount++] = { pc, sp, imageBase, entry ? entry->BeginAddress : 0, entry ? entry->UnwindData : 0,
                                   entry != nullptr };
 
         if (entry) {
             PVOID handlerData = nullptr;
             DWORD64 establisher = 0;
-            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, pc, entry, &context, &handlerData, &establisher, nullptr);
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, controlPc, entry, &context, &handlerData, &establisher,
+                             nullptr);
         } else {
 #if defined(_M_ARM64)
             context.Pc = context.Lr;
@@ -504,13 +520,23 @@ void DescribeErrorPath() {
             continue;
         }
 
-        const DWORD begin = static_cast<DWORD>(symbol->Address - symbol->ModBase);
+        // Only an address inside a loaded module (without a PDB, a name can resolve to something else).
+        HMODULE loaded = nullptr;
+
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCSTR>(symbol->Address), &loaded) || !loaded) {
+            std::printf("FUNCTION %s: not in a loaded module\n", name);
+            continue;
+        }
+
+        const DWORD64 base = reinterpret_cast<DWORD64>(loaded);
+        const DWORD begin = static_cast<DWORD>(symbol->Address - base);
         const DWORD last = begin + (symbol->Size ? symbol->Size : 4) - 1;
         char module[MAX_PATH] = {};
-        GetModuleFileNameA(reinterpret_cast<HMODULE>(symbol->ModBase), module, sizeof(module));
+        GetModuleFileNameA(loaded, module, sizeof(module));
         const char* file = std::strrchr(module, '\\');
         std::printf("FUNCTION_RVA: 0x%lX 0x%lX %s in %s\n", begin, last, name, file ? file + 1 : module);
-        DumpPdata(symbol->ModBase, begin, last);
+        DumpPdata(base, begin, last);
     }
 
     std::fflush(stdout);
