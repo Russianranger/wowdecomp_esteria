@@ -381,9 +381,19 @@ static void TestEthereal() {
     }
 }
 
+// SFile's file system hash skips folders in a Retail source's namespace (Streaming.cpp), because FindFile hands
+// those names to the source first: Data's Retail\, HotS\ and Forever\ folders in any case, and nothing else.
+static void TestSourceNamespaceFolders() {
+    for (const char* folder : {"Retail\\", "HotS\\", "FOREVER\\", "retail/", "Retail\\creature\\"})
+        Check(Retail::IsCdnPath(folder), "a source namespace folder");
+    for (const char* folder : {"Interface\\", "enUS\\", "RetailUI\\", "HotSwap\\", "Retail", "Fonts\\", "Interface\\Retail\\"})
+        Check(!Retail::IsCdnPath(folder), "a folder outside the source namespaces");
+}
+
 int main(int argc, char** argv) {
     TestLookWire();
     TestEthereal();
+    TestSourceNamespaceFolders();
     if (argc == 4 && std::string(argv[1]) == "--ethereal-clothing")
     {
         const auto read = [](std::filesystem::path const& path) {

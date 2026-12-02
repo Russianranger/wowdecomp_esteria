@@ -122,6 +122,16 @@ built the ARM64 client with the switch (the check found nothing to fix in its 60
 entries or in `XvidDecoder.dll`), built x64 and passed the native Linux ARM64 Wine job.
 esteria_android v41 pins its ARM64 artifact 15564674417. Not yet run on the Thor.
 
+**File system hash scan.** The same v40 sessions paused twice for about two minutes: at the start
+(the first font load) and at Enter World (`PlaySound` after the client wrote `AddOns.txt`, which
+rebuilds the hash). Both times the main thread was listing the client folder recursively for
+SFile's loose-file hash (`System_SFile2::BuildFileSystemHash`), and listing a folder under Wine
+stats every file in it, about 2 ms a file on the Thor's SD card. `FindFile` hands every name in a
+Retail source's namespace (`Retail\`, `HotS\`, `Forever\`) to that source before it looks at the
+hash, so the scan now skips Data's folders of those names (`Retail::IsCdnPath`), which hold
+39,648 of the Esteria client's 52,433 files; no lookup changes. `RetailAssetTests` checks which
+folder names count.
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45

@@ -10,6 +10,9 @@
 #include "Engine/Source/BlizzardCore/Source/Packages/Streaming/Streaming.h"
 #include "Engine/Source/BlizzardCore/Source/System/String/String.h"
 #include "Engine/Source/BlizzardCore/Source/System/Time/Time.h"
+#if defined(WOWDECOMP_RETAIL_ASSETS)
+#include "Engine/Source/Retail/SourceContext.h"
+#endif
 #include "Engine/Source/BlizzardCore/Source/System/Using/Using.h"
 
 // STATIC: 0x00AB93E8
@@ -61,6 +64,16 @@ bool Blizzard::Streaming::ScanDirectoryForManifest(const Blizzard::File::Process
         if (System_SFile2::s_dataPath[0] && Blizzard::String::Equal(&path[cookie->m_rootLength], System_SFile2::s_dataPath)) {
             return true;
         }
+
+#if defined(WOWDECOMP_RETAIL_ASSETS)
+        // Esteria: FindFile hands every name in a Retail source's namespace (Data's Retail\, HotS\ and Forever\)
+        // to that source before it looks at this hash, so the hash never needs those folders' files. They hold most
+        // of the Esteria client's 52,433 files, and listing a folder under Wine stats every file in it: on the Thor
+        // this scan took two minutes at the start and again at Enter World (a rebuild after the client wrote a file).
+        if (Retail::IsCdnPath(relative)) {
+            return true;
+        }
+#endif
 
         const char* prefix = cookie->m_prefix;
         cookie->m_prefix = &path[cookie->m_rootLength];
