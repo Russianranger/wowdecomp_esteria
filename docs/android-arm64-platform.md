@@ -116,6 +116,11 @@ fixer finds exactly that one description in the RelWithDebInfo test and none in 
 fixed copy passes every case natively and under the device's Wine; built with
 `/d2shrink-wrapping-` (run [`46798131292`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46798131292))
 the test has 846 instead of 1,195 `.pdata` entries, nothing for the fixer, and passes both ways too.
+Evidence at `307ba56`: run
+[`46798584152`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46798584152)
+built the ARM64 client with the switch (the check found nothing to fix in its 60,781 `.pdata`
+entries or in `XvidDecoder.dll`), built x64 and passed the native Linux ARM64 Wine job.
+esteria_android v41 pins its ARM64 artifact 15564674417. Not yet run on the Thor.
 
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
