@@ -85,6 +85,10 @@ void Describe(DWORD64 address, char* text, size_t size) {
         s_symbols = SymInitialize(GetCurrentProcess(), nullptr, TRUE) != FALSE;
     }
 
+    if (!text) {
+        return;
+    }
+
     alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256] = {};
     SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
     symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
@@ -107,19 +111,20 @@ void Describe(DWORD64 address, char* text, size_t size) {
     }
 }
 
-void DumpFunction(const WalkFrame& frame) {
-    const BYTE* base = reinterpret_cast<const BYTE*>(frame.imageBase);
+// Decodes one .pdata entry's unwind data (ARM64) and returns the function (fragment) length in bytes.
+DWORD DumpUnwind(DWORD64 imageBase, DWORD begin, DWORD unwind) {
+    const BYTE* base = reinterpret_cast<const BYTE*>(imageBase);
     DWORD length = 0;
 #if defined(_M_ARM64)
-    const DWORD flag = frame.unwind & 3;
+    const DWORD flag = unwind & 3;
 
     if (flag) {
-        length = ((frame.unwind >> 2) & 0x7FF) * 4;
-        std::printf("packed unwind data 0x%08lX: flag %lu, length %lu bytes, RegF %lu, RegI %lu, H %lu, CR %lu, "
-                    "frame %lu bytes\n", frame.unwind, flag, length, (frame.unwind >> 13) & 7, (frame.unwind >> 16) & 0xF,
-                    (frame.unwind >> 20) & 1, (frame.unwind >> 21) & 3, ((frame.unwind >> 23) & 0x1FF) * 16);
+        length = ((unwind >> 2) & 0x7FF) * 4;
+        std::printf("  .pdata %08lX packed 0x%08lX: flag %lu, length %lu bytes, RegF %lu, RegI %lu, H %lu, CR %lu, "
+                    "frame %lu bytes\n", begin, unwind, flag, length, (unwind >> 13) & 7, (unwind >> 16) & 0xF,
+                    (unwind >> 20) & 1, (unwind >> 21) & 3, ((unwind >> 23) & 0x1FF) * 16);
     } else {
-        const DWORD* xdata = reinterpret_cast<const DWORD*>(base + frame.unwind);
+        const DWORD* xdata = reinterpret_cast<const DWORD*>(base + unwind);
         length = (xdata[0] & 0x3FFFF) * 4;
         const bool extended = ((xdata[0] >> 22) & 0x1F) == 0 && ((xdata[0] >> 27) & 0x1F) == 0;
         const DWORD epilogs = extended ? (xdata[1] & 0xFFFF) : ((xdata[0] >> 22) & 0x1F);
@@ -127,32 +132,63 @@ void DumpFunction(const WalkFrame& frame) {
         const bool single = (xdata[0] >> 21) & 1;
         const bool handler = (xdata[0] >> 20) & 1;
         const DWORD words = 1 + (extended ? 1 : 0) + (single ? 0 : epilogs) + codeWords + (handler ? 2 : 0);
-        std::printf("xdata at 0x%lX: length %lu bytes, %s epilog %lu, %lu code words, handler %d:", frame.unwind, length,
-                    single ? "single (E)" : "scopes", epilogs, codeWords, handler ? 1 : 0);
+        std::printf("  .pdata %08lX xdata %08lX: length %lu bytes, %s %lu, %lu code words, handler %d:", begin, unwind,
+                    length, single ? "E, epilog code index" : "epilog scopes", epilogs, codeWords, handler ? 1 : 0);
 
         for (DWORD i = 0; i < words && i < 96; i++) {
-            std::printf("%s%08lX", i % 8 ? " " : "\n  ", xdata[i]);
+            std::printf(" %08lX", xdata[i]);
         }
 
         std::printf("\n");
     }
+#else
+    (void)base;
+    (void)unwind;
+    (void)begin;
 #endif
-    // RVAs: the in-memory header's ImageBase is where the image loaded, not its preferred base.
-    std::printf("CULPRIT_RVA: 0x%lX 0x%lX\n", frame.begin, frame.begin + (length ? length : 4) - 1);
+    return length;
+}
+
+void DumpCode(DWORD64 imageBase, DWORD begin, DWORD length) {
+    const DWORD* code = reinterpret_cast<const DWORD*>(imageBase + begin);
+
+    for (DWORD i = 0; i < length / 4 && i < 768; i++) {
+        if (i % 8 == 0) {
+            std::printf("%s  code %08lX:", i ? "\n" : "", begin + i * 4);
+        }
+
+        std::printf(" %08lX", code[i]);
+    }
 
     if (length) {
-        const DWORD* code = reinterpret_cast<const DWORD*>(base + frame.begin);
-
-        for (DWORD i = 0; i < length / 4 && i < 768; i++) {
-            if (i % 8 == 0) {
-                std::printf("%scode %08lX:", i ? "\n" : "", frame.begin + i * 4);
-            }
-
-            std::printf(" %08lX", code[i]);
-        }
-
         std::printf("\n");
     }
+}
+
+// Every .pdata entry (function or fragment) that starts in [first, last].
+void DumpPdata(DWORD64 imageBase, DWORD first, DWORD last) {
+    const BYTE* base = reinterpret_cast<const BYTE*>(imageBase);
+    const IMAGE_NT_HEADERS* nt =
+        reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const IMAGE_DATA_DIRECTORY& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const RUNTIME_FUNCTION* entries = reinterpret_cast<const RUNTIME_FUNCTION*>(base + directory.VirtualAddress);
+
+    for (DWORD i = 0; i < directory.Size / sizeof(RUNTIME_FUNCTION); i++) {
+        if (entries[i].BeginAddress >= first && entries[i].BeginAddress <= last) {
+            DumpUnwind(imageBase, entries[i].BeginAddress, entries[i].UnwindData);
+        }
+    }
+}
+
+void DumpFunction(const WalkFrame& frame) {
+    const DWORD length = DumpUnwind(frame.imageBase, frame.begin, frame.unwind);
+    // RVAs: the in-memory header's ImageBase is where the image loaded, not its preferred base.
+    char module[MAX_PATH] = {};
+    GetModuleFileNameA(reinterpret_cast<HMODULE>(frame.imageBase), module, sizeof(module));
+    const char* name = std::strrchr(module, '\\');
+    std::printf("CULPRIT_RVA: 0x%lX 0x%lX in %s\n", frame.begin, frame.begin + (length ? length : 4) - 1,
+                name ? name + 1 : module);
+    DumpCode(frame.imageBase, frame.begin, length);
 }
 
 void PrintWalk(const char* why) {
@@ -175,12 +211,8 @@ void PrintWalk(const char* why) {
     std::fflush(stdout);
 }
 
-__declspec(noinline) void Walk() {
-    CONTEXT context = {};
-    RtlCaptureContext(&context);
-    ULONG_PTR low = 0;
-    ULONG_PTR high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
+// Walks from a context: the first frame's pc is where it stopped, every later one a return address.
+void WalkFrom(CONTEXT context, ULONG_PTR low, ULONG_PTR high) {
     s_walkCount = 0;
     s_walkProblem = nullptr;
     s_walkProblemFrame = -1;
@@ -228,6 +260,15 @@ __declspec(noinline) void Walk() {
     }
 
     s_walks++;
+}
+
+__declspec(noinline) void Walk() {
+    CONTEXT context = {};
+    RtlCaptureContext(&context);
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    WalkFrom(context, low, high);
 
     if (s_walkProblem && !s_anomalyReported) {
         s_anomalyReported = true;
@@ -255,10 +296,16 @@ LONG CALLBACK FirstChance(EXCEPTION_POINTERS* info) {
                 record->ExceptionAddress, record->NumberParameters);
     std::fflush(stdout);
 
-    // STATUS_BAD_FUNCTION_TABLE, STATUS_BAD_STACK, STATUS_INVALID_UNWIND_TARGET.
+    // STATUS_BAD_FUNCTION_TABLE, STATUS_BAD_STACK, STATUS_INVALID_UNWIND_TARGET: raised inside RtlUnwindEx, whose
+    // context still has the whole stack the unwind works on (from longjmp up), untouched.
     if (record->ExceptionCode == 0xC00000FF || record->ExceptionCode == 0xC0000028 ||
         record->ExceptionCode == 0xC0000029) {
         PrintWalk("the last walk before the unwind failed");
+        ULONG_PTR low = 0;
+        ULONG_PTR high = 0;
+        GetCurrentThreadStackLimits(&low, &high);
+        WalkFrom(*info->ContextRecord, low, high);
+        PrintWalk("from where the unwind failed");
     }
 
     return EXCEPTION_CONTINUE_SEARCH;
@@ -284,7 +331,28 @@ void AtExit() {
 
 std::atomic<const char*> s_current{nullptr};
 std::atomic<DWORD> s_since{0};
+std::atomic<ULONG_PTR> s_stackLow{0};
+std::atomic<ULONG_PTR> s_stackHigh{0};
+HANDLE s_mainThread = nullptr;
 int s_failures = 0;
+
+// The hung thread's own stack, where it is now: under the device's Wine that is inside RtlUnwindEx.
+void WalkHungThread() {
+    if (!s_mainThread || SuspendThread(s_mainThread) == static_cast<DWORD>(-1)) {
+        std::printf("could not suspend the hung thread (%lu)\n", GetLastError());
+        return;
+    }
+
+    CONTEXT context = {};
+    context.ContextFlags = CONTEXT_FULL;
+
+    if (GetThreadContext(s_mainThread, &context)) {
+        WalkFrom(context, s_stackLow.load(), s_stackHigh.load());
+        PrintWalk("the hung thread now");
+    } else {
+        std::printf("could not read the hung thread's context (%lu)\n", GetLastError());
+    }
+}
 
 DWORD WINAPI Watchdog(void*) {
     while (true) {
@@ -295,12 +363,18 @@ DWORD WINAPI Watchdog(void*) {
             std::printf("HANG: %s did not return within 20 s\n", current);
             std::fflush(stdout);
             PrintWalk("the last walk before the hang");
+            WalkHungThread();
             ExitProcess(3);
         }
     }
 }
 
 void Begin(const char* name) {
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits(&low, &high);
+    s_stackLow.store(low);
+    s_stackHigh.store(high);
     s_since.store(GetTickCount());
     s_current.store(name);
     std::printf("begin: %s\n", name);
@@ -413,10 +487,42 @@ VOID CALLBACK ClientStyleFiber(LPVOID) {
 
 }
 
+// The functions on a Lua syntax error's path, for the disassembly next to the run.
+void DescribeErrorPath() {
+    static const char* const kNames[] = { "luaD_throw", "luaX_lexerror", "luaX_syntaxerror", "prefixexp", "funcargs",
+                                          "primaryexp", "statement", "luaD_rawrunprotected", "longjmp" };
+    Describe(reinterpret_cast<DWORD64>(&DescribeErrorPath), nullptr, 0);
+
+    for (const char* name : kNames) {
+        alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256] = {};
+        SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+        symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+        symbol->MaxNameLen = 255;
+
+        if (!s_symbols || !SymFromName(GetCurrentProcess(), name, symbol)) {
+            std::printf("FUNCTION %s: no symbol\n", name);
+            continue;
+        }
+
+        const DWORD begin = static_cast<DWORD>(symbol->Address - symbol->ModBase);
+        const DWORD last = begin + (symbol->Size ? symbol->Size : 4) - 1;
+        char module[MAX_PATH] = {};
+        GetModuleFileNameA(reinterpret_cast<HMODULE>(symbol->ModBase), module, sizeof(module));
+        const char* file = std::strrchr(module, '\\');
+        std::printf("FUNCTION_RVA: 0x%lX 0x%lX %s in %s\n", begin, last, name, file ? file + 1 : module);
+        DumpPdata(symbol->ModBase, begin, last);
+    }
+
+    std::fflush(stdout);
+}
+
 int main() {
     AddVectoredExceptionHandler(1, FirstChance);
     SetUnhandledExceptionFilter(Unhandled);
     std::atexit(AtExit);
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_mainThread, 0, FALSE,
+                    DUPLICATE_SAME_ACCESS);
+    DescribeErrorPath();
     const HANDLE watchdog = CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);
 
     if (watchdog) {

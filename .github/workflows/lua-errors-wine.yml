@@ -51,10 +51,19 @@ jobs:
       - name: Run it on native Windows ARM64
         # Both configurations run and report; the Wine job runs whatever this finds.
         continue-on-error: true
-        # A frame the test's stack walk cannot get past is disassembled with its unwind data (dumpbin, the PDB).
+        # A frame the test's stack walk cannot get past, and the functions on a syntax error's path, disassembled
+        # with dumpbin (names from the PDB) next to the .pdata/.xdata the test printed for them.
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
-          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostarm64\\arm64' } | Select-Object -First 1
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostarm64\\arm64' } | Select-Object -First 1).FullName
+          function Disassemble($file, $first, $last, $title) {
+            $header = & $dumpbin /nologo /headers $file | Select-String 'image base' | Select-Object -First 1
+            $base = [Convert]::ToUInt64(($header.Line.Trim() -split '\s+')[0], 16)
+            $from = '0x{0:X}' -f ($base + $first)
+            $to = '0x{0:X}' -f ($base + $last)
+            "== $title`: dumpbin /disasm $from-$to $file"
+            & $dumpbin /nologo /disasm /range:$from,$to $file
+          }
           $failed = 0
           foreach ($config in 'Release', 'RelWithDebInfo') {
             $exe = ".\build\platform\$config\test_lua_errors.exe"
@@ -63,15 +72,15 @@ jobs:
             $out
             "ARM64 $config exit $code"
             if ($code -ne 0) { $failed = 1 }
-            foreach ($match in ($out | Select-String 'CULPRIT_RVA: 0x([0-9A-Fa-f]+) 0x([0-9A-Fa-f]+)')) {
-              # A 64-bit image's preferred base is 0x140000000; dumpbin's ranges are virtual addresses.
-              $rva = [Convert]::ToUInt64($match.Matches[0].Groups[1].Value, 16)
-              $first = '0x{0:X}' -f (0x140000000 + $rva)
-              $last = '0x{0:X}' -f (0x140000000 + [Convert]::ToUInt64($match.Matches[0].Groups[2].Value, 16))
-              "== dumpbin /disasm $first-$last ($config)"
-              & $dumpbin.FullName /nologo /disasm /range:$first,$last $exe
-              "== dumpbin /unwindinfo around RVA {0:X8} ($config)" -f $rva
-              & $dumpbin.FullName /nologo /unwindinfo $exe | Select-String -Pattern ('{0:X8}' -f $rva) -Context 3,40 | Select-Object -First 2
+            if ($config -ne 'RelWithDebInfo') { continue }
+            foreach ($match in ($out | Select-String '^(CULPRIT|FUNCTION)_RVA: 0x([0-9A-Fa-f]+) 0x([0-9A-Fa-f]+) (.*?) ?in (\S+)$')) {
+              $groups = $match.Matches[0].Groups
+              $first = [Convert]::ToUInt64($groups[2].Value, 16)
+              $last = [Convert]::ToUInt64($groups[3].Value, 16)
+              $file = $exe
+              if ($groups[5].Value -ne 'test_lua_errors.exe') { $file = Join-Path "$env:SystemRoot\System32" $groups[5].Value }
+              if ($last - $first -gt 0x2000) { $last = $first + 0x2000 }
+              Disassemble $file $first $last ("{0} {1} in {2}" -f $groups[1].Value, $groups[4].Value, $groups[5].Value)
             }
           }
           exit $failed
