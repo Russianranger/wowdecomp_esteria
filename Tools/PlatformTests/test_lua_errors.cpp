@@ -377,7 +377,7 @@ const Case kCases[] = {
 char s_luaNames[8][160];
 
 __declspec(noinline) void LuaErrors(const char* where) {
-    lua_State* L = lua_newstate(WalkingAlloc, nullptr);
+    lua_State* L = lua_newstate(WalkingAlloc, nullptr, 0);
     lua_atpanic(L, Panic);
     luaL_openlibs(L);
     int index = 0;
