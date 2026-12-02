@@ -119,6 +119,19 @@ const Case kCases[] = {
     { "syntax error: method call without arguments", "local t = { a = { f:g } }", true },
     { "syntax error: function arguments in nested functions",
       "x = function() return function() return { y = function() f( end } end end", true },
+    // Deeper, like an add-on file: statements in nested function bodies, a method call without arguments.
+    { "syntax error: deep in an add-on style file",
+      "local addon = {}\n"
+      "function addon:Init()\n"
+      "  local frames = { main = { title = 'x', buttons = { { text = 'a', onClick = function(self)\n"
+      "    if self then\n"
+      "      for i = 1, 3 do\n"
+      "        local value = (i * 2) + self.offset:Get\n"
+      "      end\n"
+      "    end\n"
+      "  end } } } }\n"
+      "  return frames\n"
+      "end\n", true },
     { "runtime error: error() under pcall", "error('boom')", false },
     { "runtime error: indexing nil under pcall", "local t = nil; return t.x", false },
 };
