@@ -160,7 +160,7 @@ struct CascSource::Impl {
     }
     std::string Prefix() const { return SourcePrefix(kind); }
     uint32_t locale = CASC_LOCALE_ENUS;
-    bool online = true, configured = false, files = false, storageOpenedOffline = false;
+    bool online = true, configured = false, files = false, storageOpenedOffline = false, offlineReported = false;
     std::string configurationError = "RetailCasc.ini has not been configured";
     std::map<std::string, uint32_t> names;
     std::map<std::string, std::string> sourcePaths;
@@ -179,10 +179,16 @@ struct CascSource::Impl {
 #endif
     }
 
+    // An online configuration in local offline mode serves what it has locally (packed archives, the decoded cache,
+    // client tables) and never opens its CDN storage. Reported once, not for every file it does not have.
+    bool OfflineOnline(std::string& error) {
+        if (!offlineReported) offlineReported = Esteria::LocalOffline::Reject("Retail/Forever online CASC storage");
+        return Failure(error, "Not in the packed archives or the decoded cache, and online CASC access is disabled in local offline mode");
+    }
+
     bool Open(std::string& error) {
         if (!configured) { error = configurationError; return false; }
-        if (online && Esteria::LocalOffline::Reject("Retail/Forever online CASC storage"))
-            return Failure(error, "Local offline mode requires prepared Retail/Forever assets using mode=files or mode=local; online CASC access is disabled");
+        if (online && Esteria::LocalOffline::Enabled()) return OfflineOnline(error);
         const bool offline = Esteria::LocalOffline::Enabled();
         if (storage) return !offline || storageOpenedOffline || Failure(error,
             "Local offline CASC cannot reuse storage opened before the offline policy; restart with prepared assets");
@@ -279,6 +285,8 @@ struct CascSource::Impl {
         }
         const auto cached = CachePath(ref, internal, lenient);
         if (!cached.empty() && ReadDecodedCache(cached, bytes)) { ++stats.reused; return true; }
+        // Local offline mode: a miss here stays a miss (no "accessing CDN" notice, no storage).
+        if (online && Esteria::LocalOffline::Enabled()) return OfflineOnline(error);
         CacheLock lock(cacheMutex);
         // Another client/downloader may have completed this miss while we waited.
         if (!cached.empty() && ReadDecodedCache(cached, bytes)) { ++stats.reused; return true; }
@@ -392,8 +400,10 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
             return Failure(error, "Unknown Retail CASC config key");
     }
     if (values["mode"] != "online" && values["mode"] != "local" && values["mode"] != "files") return Failure(error, "mode must be online, local or files");
-    if (values["mode"] == "online" && Esteria::LocalOffline::Reject("Retail/Forever online CASC configuration"))
-        return Failure(error, "Local offline mode requires prepared Retail/Forever assets using mode=files or mode=local; online CASC access is disabled");
+    // Local offline mode keeps an online configuration's local parts: its packed archives, decoded cache, client
+    // tables and mappings (the Esteria client's Data\Retail\RetailCasc.ini is online, and its items, spells and
+    // appearances need those tables). Open and Fetch never reach its CDN storage; nothing is written for it here.
+    const bool offlineOnline = values["mode"] == "online" && Esteria::LocalOffline::Enabled();
     s.online = values["mode"] == "online";
     s.files = values["mode"] == "files";
     if (!values["product"].empty()) s.product = values["product"];
@@ -449,26 +459,29 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
         if (!s.online || cdn.size() != 32 || cdn.find_first_not_of("0123456789abcdef") != std::string::npos ||
             version.empty() || version.find_first_not_of("0123456789.") != std::string::npos)
             return Failure(error, "cdn requires online mode, a 32-digit CDN config key and a numeric version");
-        CacheLock lock(s.cacheMutex);
-        std::filesystem::create_directories(path);
-        const auto manifest = path / "versions";
-        const std::string text = "Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|KeyRing!HEX:16|BuildId!DEC:4|VersionsName!String:0|ProductConfig!HEX:16\n" +
-            s.region + "|" + s.build + "|" + cdn + "||" + version.substr(version.find_last_of('.') + 1) + "|" + version + "|\n";
-        std::ifstream existing(manifest, std::ios::binary);
-        const std::string previous((std::istreambuf_iterator<char>(existing)), {});
-        existing.close();
-        if (previous != text) {
-            const auto temporary = path / "versions.tmp";
-            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-            output << text;
-            output.close();
-            if (!output) return Failure(error, "Cannot persist pinned CDN manifest");
+        // Local offline mode never opens the CDN storage this manifest pins: leave the folder as it is.
+        if (!offlineOnline) {
+            CacheLock lock(s.cacheMutex);
+            std::filesystem::create_directories(path);
+            const auto manifest = path / "versions";
+            const std::string text = "Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|KeyRing!HEX:16|BuildId!DEC:4|VersionsName!String:0|ProductConfig!HEX:16\n" +
+                s.region + "|" + s.build + "|" + cdn + "||" + version.substr(version.find_last_of('.') + 1) + "|" + version + "|\n";
+            std::ifstream existing(manifest, std::ios::binary);
+            const std::string previous((std::istreambuf_iterator<char>(existing)), {});
+            existing.close();
+            if (previous != text) {
+                const auto temporary = path / "versions.tmp";
+                std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+                output << text;
+                output.close();
+                if (!output) return Failure(error, "Cannot persist pinned CDN manifest");
 #ifdef _WIN32
-            if (!MoveFileExW(temporary.c_str(), manifest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                return Failure(error, "Cannot commit pinned CDN manifest");
+                if (!MoveFileExW(temporary.c_str(), manifest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                    return Failure(error, "Cannot commit pinned CDN manifest");
 #else
-            std::filesystem::rename(temporary, manifest);
+                std::filesystem::rename(temporary, manifest);
 #endif
+            }
         }
     } else if (!values["version"].empty()) return Failure(error, "version requires a pinned CDN config key");
     s.tables = values["tables"].empty() ? "" : absolute(values["tables"]).string();
@@ -544,6 +557,10 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
     s.handItems = std::move(handItems);
     if (!packedAssetReader.load() && !s.packed.Open(base, path, error)) return false;
     s.configured = true;
+    if (offlineOnline)
+        std::fprintf(stderr, "%s CASC: local offline mode reads this online configuration's packed archives, decoded cache "
+            "and client tables; its CDN storage stays closed\n",
+            s.kind == SourceKind::HotS ? "HotS" : s.kind == SourceKind::Forever ? "Forever" : "Retail");
     return true;
     } catch (const std::filesystem::filesystem_error& exception) {
         error = std::string("Invalid or inaccessible Retail CASC path: ") + exception.what();

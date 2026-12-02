@@ -912,8 +912,11 @@ bool CGBag_C::ItemCountValid(int32_t itemId, const ItemStats_C* stats, int32_t c
         }
     }
 
-    if (stats->m_itemLimitCategory) {
-        ItemLimitCategoryRec* category = g_itemLimitCategoryDB.GetRecord(stats->m_itemLimitCategory);
+    // Not in the original: a category missing from the client's table (a custom server's item whose client table
+    // did not load) sets no limit here instead of crashing; the server still enforces its own.
+    ItemLimitCategoryRec* category = stats->m_itemLimitCategory ? g_itemLimitCategoryDB.GetRecord(stats->m_itemLimitCategory) : nullptr;
+
+    if (category) {
         int32_t data[2] = { static_cast<int32_t>(stats->m_itemLimitCategory), 0 };
         WOWGUID container;
         uint32_t slot;

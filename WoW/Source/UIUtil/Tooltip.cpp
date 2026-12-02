@@ -4371,14 +4371,18 @@ static const LockRec* AddItemBindLines(CGTooltip* tooltip, const ItemStats_C* st
         } else if (stats->m_itemLimitCategory) {
             ItemLimitCategoryRec* category = g_itemLimitCategoryDB.GetRecord(stats->m_itemLimitCategory);
 
-            if (category->m_flags & 1) {
-                FormatString("ITEM_LIMIT_CATEGORY_MULTIPLE", -1, GENDER_NOT_APPLICABLE, format, sizeof(format));
-            } else {
-                FormatString("ITEM_LIMIT_CATEGORY", -1, GENDER_NOT_APPLICABLE, format, sizeof(format));
-            }
+            // Not in the original: a category missing from the client's table (a custom server's item whose client
+            // table did not load) adds no line instead of crashing the tooltip.
+            if (category) {
+                if (category->m_flags & 1) {
+                    FormatString("ITEM_LIMIT_CATEGORY_MULTIPLE", -1, GENDER_NOT_APPLICABLE, format, sizeof(format));
+                } else {
+                    FormatString("ITEM_LIMIT_CATEGORY", -1, GENDER_NOT_APPLICABLE, format, sizeof(format));
+                }
 
-            SStrPrintf(text, sizeof(text), format, category->m_name, category->m_quantity);
-            tooltip->AddLine(text, nullptr, textColor, textColor, 0);
+                SStrPrintf(text, sizeof(text), format, category->m_name, category->m_quantity);
+                tooltip->AddLine(text, nullptr, textColor, textColor, 0);
+            }
         }
     }
 

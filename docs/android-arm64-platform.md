@@ -136,6 +136,21 @@ built the ARM64 and x64 clients (the unwind check again found nothing to fix), r
 asset tests on Linux and Windows and passed the native Linux ARM64 Wine job. esteria_android v41
 pins its ARM64 artifact 15566804147. Not yet run on the Thor.
 
+**Retail content in local offline mode.** v41 reached the world in about 30 seconds and crashed
+a few seconds into a new Tauren's first login: `0xC0000005` reading `0x14` in `AddItemBindLines`
+(`WoW/Source/UIUtil/Tooltip.cpp`), where an item's limit category had no record in the client's
+`ItemLimitCategory` table. The Esteria client adds its Retail-era records to that table and others
+(items, displays, spells, ...) from the client tables its `Data\Retail\RetailCasc.ini` names,
+and that configuration is `mode=online`. Local offline mode refused an online configuration whole,
+so on the Thor no client table, packed Retail archive or decoded cache file was ever used
+(`Retail CASC: Local offline mode requires prepared Retail/Forever assets...`). Local offline
+mode now keeps an online configuration's local parts: its client tables, the packed archives
+(`EsteriaRetail\...` in the patch MPQs, read through Mopaq) and its decoded cache; `Fetch` and
+`Open` still never reach its CDN storage (a miss stays a miss, reported once), and the pinned
+`versions` manifest is not written. `RetailAssetTests` checks that such a source mounts its tables
+and serves its decoded cache offline without a storage open attempt. A limit category the table
+still lacks now adds no tooltip line and sets no bag limit instead of crashing.
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45

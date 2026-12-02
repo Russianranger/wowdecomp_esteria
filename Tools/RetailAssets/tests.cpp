@@ -1686,17 +1686,43 @@ int main(int argc, char** argv) {
     Check(source.Handles("retail/interface/icons/test.blp"), "listfile stays in Retail namespace");
     Check(!source.Handles("interface/icons/test.blp"), "no implicit stock overrides");
     Esteria::LocalOffline::ConfigureAtStartup(true);
+    // Local offline mode keeps an online configuration's local parts (the Esteria client's own RetailCasc.ini is
+    // online: its items, spells and appearances need its client tables and cached files) and never opens its CDN.
     for (const auto kind : {Retail::SourceKind::Retail, Retail::SourceKind::Forever}) {
-        Retail::CascSource blocked(kind);
-        Check(!blocked.Configure((temp / "RetailCasc.ini").string().c_str(), error)
+        Retail::CascSource local(kind);
+        Check(local.Configure((temp / "RetailCasc.ini").string().c_str(), error),
+            "local offline policy keeps Retail and Forever online configurations for their local parts");
+        Check(!local.Inspect(kind == Retail::SourceKind::Retail ? "retail/999.m2" : "forever/999.m2", prepared, error)
             && error.find("online CASC access is disabled") != std::string::npos,
-            "local offline policy rejects Retail and Forever online configurations");
+            "a file an offline online configuration does not have stays missing");
+        Check(local.Stats().storageOpenAttempts == 0 && local.Stats().acquired == 0,
+            "an offline online configuration never opens CDN storage");
     }
     Check(!source.Inspect("retail/999.m2", prepared, error)
         && error.find("online CASC access is disabled") != std::string::npos,
         "local offline policy also blocks opening previously configured online storage");
     Check(source.Stats().acquired == 0 && !std::filesystem::exists(temp / "cache"),
         "offline refusal does not acquire assets or create an online cache");
+    {
+        // What an online configuration has on disk is served offline: its decoded cache and its client tables.
+        std::filesystem::create_directories(temp / "tables");
+        std::ofstream(temp / "tables" / "itemlimitcategory.dbc") << "WDBC";
+        std::ofstream(temp / "tables.ini") << "mode=online\npath=cache\nbuild=0123456789abcdef0123456789abcdef\n"
+            "cdn=00112233445566778899aabbccddeeff\nversion=11.0.2.56196\ntables=tables\n";
+        Retail::CascSource local;
+        Check(local.Configure((temp / "tables.ini").string().c_str(), error), error.c_str());
+        Check(!std::filesystem::exists(temp / "cache"), "offline configuration writes no pinned CDN manifest");
+        Check(local.HasClientTable("DBFilesClient\\ItemLimitCategory.dbc") && !local.HasClientTable("DBFilesClient\\Item.dbc"),
+            "offline online configuration mounts its client tables");
+        const auto decoded = temp / "cache" / "wow-0123456789abcdef0123456789abcdef" / "decoded" / "2" / "strict" / "id-998.bin";
+        Check(Retail::WriteDecodedCache(decoded, {1, 2, 3}, error), error.c_str());
+        Check(local.Inspect("retail/998.blp", prepared, error) && prepared == std::vector<uint8_t>({1, 2, 3}),
+            "offline online configuration serves its decoded cache");
+        Check(local.Stats().storageOpenAttempts == 0 && local.Stats().acquired == 0, "decoded cache needs no CDN storage");
+        std::filesystem::remove_all(temp / "cache");
+        std::filesystem::remove_all(temp / "tables");
+        std::filesystem::remove(temp / "tables.ini");
+    }
     for (const char* field : {"path", "aliases", "listfile", "equipment", "keys", "tables", "cache"}) {
         const auto config = temp / "network-path.ini";
         std::ofstream out(config);
