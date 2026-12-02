@@ -6,6 +6,7 @@ on:
     branches: [android/esteria]
     paths:
       - 'Tools/PlatformTests/test_lua_errors.cpp'
+      - 'Tools/PlatformTests/CMakeLists.txt'
       - '.github/workflows/lua-errors-wine.yml'
   workflow_dispatch:
 permissions:
@@ -50,12 +51,28 @@ jobs:
       - name: Run it on native Windows ARM64
         # Both configurations run and report; the Wine job runs whatever this finds.
         continue-on-error: true
+        # A frame the test's stack walk cannot get past is disassembled with its unwind data (dumpbin, the PDB).
         run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostarm64\\arm64' } | Select-Object -First 1
           $failed = 0
           foreach ($config in 'Release', 'RelWithDebInfo') {
-            & ".\build\platform\$config\test_lua_errors.exe"
-            "ARM64 $config exit $LASTEXITCODE"
-            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+            $exe = ".\build\platform\$config\test_lua_errors.exe"
+            $out = & $exe
+            $code = $LASTEXITCODE
+            $out
+            "ARM64 $config exit $code"
+            if ($code -ne 0) { $failed = 1 }
+            foreach ($match in ($out | Select-String 'CULPRIT_RVA: 0x([0-9A-Fa-f]+) 0x([0-9A-Fa-f]+)')) {
+              # A 64-bit image's preferred base is 0x140000000; dumpbin's ranges are virtual addresses.
+              $rva = [Convert]::ToUInt64($match.Matches[0].Groups[1].Value, 16)
+              $first = '0x{0:X}' -f (0x140000000 + $rva)
+              $last = '0x{0:X}' -f (0x140000000 + [Convert]::ToUInt64($match.Matches[0].Groups[2].Value, 16))
+              "== dumpbin /disasm $first-$last ($config)"
+              & $dumpbin.FullName /nologo /disasm /range:$first,$last $exe
+              "== dumpbin /unwindinfo around RVA {0:X8} ($config)" -f $rva
+              & $dumpbin.FullName /nologo /unwindinfo $exe | Select-String -Pattern ('{0:X8}' -f $rva) -Context 3,40 | Select-Object -First 2
+            }
           }
           exit $failed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
