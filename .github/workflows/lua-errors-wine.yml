@@ -14,6 +14,25 @@ env:
   # esteria_android multi-profile v40 records: its runtime lock pins the device Wine (wine-10.13 a6844d1).
   INTEGRATION_REF: d445f47caf205edfcea59229f9e2964ca22b1911
 jobs:
+  x64:
+    # The same test on native Windows x64, both configurations: whether a failure is ARM64's.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build and run the Lua error test for x64
+        run: |
+          cmake -S Tools/PlatformTests -B build/platform -G "Visual Studio 17 2022" -A x64 -DWOWDECOMP_TEST_XVID=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = 0
+          foreach ($config in 'Release', 'RelWithDebInfo') {
+            cmake --build build/platform --config $config --target test_lua_errors --parallel 4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & ".\build\platform\$config\test_lua_errors.exe"
+            "x64 $config exit $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          }
+          exit $failed
   build:
     runs-on: windows-11-arm
     timeout-minutes: 30
@@ -29,11 +48,16 @@ jobs:
           cmake --build build/platform --config RelWithDebInfo --target test_lua_errors --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run it on native Windows ARM64
+        # Both configurations run and report; the Wine job runs whatever this finds.
+        continue-on-error: true
         run: |
-          & .\build\platform\Release\test_lua_errors.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\build\platform\RelWithDebInfo\test_lua_errors.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = 0
+          foreach ($config in 'Release', 'RelWithDebInfo') {
+            & ".\build\platform\$config\test_lua_errors.exe"
+            "ARM64 $config exit $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          }
+          exit $failed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lua-errors-arm64-${{ github.sha }}

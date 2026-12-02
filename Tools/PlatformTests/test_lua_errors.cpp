@@ -45,6 +45,33 @@ char* sputu8(uint32_t c, char* text) {
 
 namespace {
 
+// Where a failure ends: an exception (first chance and unhandled), a Lua panic, or exit().
+LONG CALLBACK FirstChance(EXCEPTION_POINTERS* info) {
+    const EXCEPTION_RECORD* record = info->ExceptionRecord;
+    std::printf("exception 0x%08lX flags 0x%lX at %p (%lu parameters)\n", record->ExceptionCode, record->ExceptionFlags,
+                record->ExceptionAddress, record->NumberParameters);
+    std::fflush(stdout);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+LONG WINAPI Unhandled(EXCEPTION_POINTERS* info) {
+    std::printf("UNHANDLED exception 0x%08lX at %p\n", info->ExceptionRecord->ExceptionCode,
+                info->ExceptionRecord->ExceptionAddress);
+    std::fflush(stdout);
+    ExitProcess(4);
+}
+
+int Panic(lua_State* L) {
+    std::printf("PANIC: unprotected Lua error (%s)\n", lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
+    std::fflush(stdout);
+    return 0;
+}
+
+void AtExit() {
+    std::printf("exit() called\n");
+    std::fflush(stdout);
+}
+
 std::atomic<const char*> s_current{nullptr};
 std::atomic<DWORD> s_since{0};
 int s_failures = 0;
@@ -140,6 +167,7 @@ char s_luaNames[8][160];
 
 __declspec(noinline) void LuaErrors(const char* where) {
     lua_State* L = luaL_newstate();
+    lua_atpanic(L, Panic);
     luaL_openlibs(L);
     int index = 0;
 
@@ -172,6 +200,9 @@ VOID CALLBACK ClientStyleFiber(LPVOID) {
 }
 
 int main() {
+    AddVectoredExceptionHandler(1, FirstChance);
+    SetUnhandledExceptionFilter(Unhandled);
+    std::atexit(AtExit);
     const HANDLE watchdog = CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);
 
     if (watchdog) {
