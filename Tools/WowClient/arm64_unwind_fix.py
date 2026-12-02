@@ -8,9 +8,10 @@ Wine both do), finds itself in that epilog with only the `ret` left, takes lr as
 progress. Windows raises STATUS_BAD_FUNCTION_TABLE; Wine loops forever. A Lua error (an unwinding longjmp) or a
 C++ exception thrown through such a frame never arrives: the Esteria client froze at its first add-on Lua error.
 
-An epilog never contains a call, so a description that puts one inside an epilog is wrong. This rewrites it so the
-unwinder uses the frame's body codes at that call, which are right there: the restore has run and the saved values
-are still in their slots.
+Such a description is wrong where unwinding a call inside it, the way Wine's unwinder does (dlls/ntdll/unwind.c:
+skip the epilog instructions before the call, run the rest), does not restore lr: the frame then returns to the call
+itself. This rewrites those descriptions so the unwinder uses the frame's body codes at the call, which are right
+there: whatever was restored before the call, the saved values are still in their slots.
 
 - .xdata epilog scopes (E=0): the bad scope takes the next good scope's place (or moves past the function), which
   keeps the scope list sorted and the record's size.
@@ -109,6 +110,84 @@ def sequence(codes, index):
     return count, None
 
 
+def restores_lr(codes, index, skip):
+    """Whether running the codes from `index`, after skipping `skip` of them, restores lr (Wine's
+    process_unwind_codes); if not, an unwind ending there returns to lr as it is."""
+    while index < len(codes) and skip:
+        if codes[index] == END:
+            break
+        index += CODE_LENGTHS[codes[index]]
+        skip -= 1
+
+    while index < len(codes):
+        code = codes[index]
+        second = codes[index + 1] if index + 1 < len(codes) else 0
+
+        if code == END:
+            return False
+        if 0x40 <= code <= 0xBF or 0xD6 <= code <= 0xD7:  # save_fplr(_x), save_lrpair
+            return True
+        if 0xC8 <= code <= 0xCF and 20 + (((code & 3) << 2) | (second >> 6)) == 30:  # save_regp(_x) up to x30
+            return True
+        if 0xD0 <= code <= 0xD3 and 19 + (((code & 3) << 2) | (second >> 6)) == 30:  # save_reg x30
+            return True
+        if 0xD4 <= code <= 0xD5 and 19 + (((code & 1) << 3) | (second >> 5)) == 30:  # save_reg_x x30
+            return True
+        if code == 0xE7 and not (codes[index + 2] if index + 2 < len(codes) else 0) & 0xC0 and \
+                (second & 0x1F) + (1 if second & 0x40 else 0) >= 30:  # save_any_reg covering x30
+            return True
+        if 0xE8 <= code <= 0xEB:  # trap/machine frame, context: the pc comes from the frame
+            return True
+
+        index += CODE_LENGTHS[code]
+
+    return False
+
+
+def packed_restores_lr(unwind, skip):
+    """The same for packed data (Flag 1) unwound `skip` instructions into its end epilog, step by step as Wine's
+    unwind_packed_data emulates it."""
+    reg_f, reg_i, cr, frame = (unwind >> 13) & 7, (unwind >> 16) & 0xF, (unwind >> 21) & 3, (unwind >> 23) & 0x1FF
+    home = (unwind >> 20) & 1
+    int_size = reg_i * 8 + (8 if cr == 1 else 0)
+    fp_size = reg_f * 8 + (8 if reg_f else 0)
+    local = frame * 16 - ((int_size + fp_size + 64 * home + 0xF) & ~0xF)
+
+    if not skip:
+        return True  # the whole frame, as in the body
+
+    position = [0]
+
+    def step():
+        position[0] += 1
+        return position[0] - 1 >= skip
+
+    restored = False
+
+    if cr in (2, 3):
+        step()  # mov x29, sp
+        restored = step()  # stp x29, lr
+        if local > 512:
+            step()  # sub sp, sp, #local
+            if local > 4088:
+                step()
+    elif local:
+        step()
+        if local > 4088:
+            step()
+
+    if fp_size:
+        if reg_f % 2 == 0:
+            step()
+        for _ in range((reg_f + 1) // 2):
+            step()
+
+    if reg_i % 2 or cr == 1:
+        restored = (step() and cr == 1) or restored
+
+    return restored
+
+
 def calls_in(image, begin, first, last, length):
     """Positions (instruction indexes in a function or fragment) of calls among first..last."""
     found = []
@@ -153,25 +232,30 @@ class Xdata:
 
 
 def check_xdata(image, begin, xdata):
-    """(bad scope indexes, whether a single end epilog is bad) for one function or fragment using this record."""
+    """(bad scope indexes, whether a single end epilog is bad, the first bad call) for one function or fragment."""
     bad = set()
     bad_single = False
+    first_call = None
 
     if xdata.single:
-        count, ender = sequence(xdata.codes, xdata.epilogs)
+        count, _ = sequence(xdata.codes, xdata.epilogs)
+        start = xdata.length - (count + 1)
 
-        # An epilog ended by end_c may end with any instruction: the codes after it finish the unwind.
-        if ender != END_C and calls_in(image, begin, xdata.length - (count + 1), xdata.length - 1, xdata.length):
-            bad_single = True
+        for call in calls_in(image, begin, start, xdata.length - 1, xdata.length):
+            if not restores_lr(xdata.codes, xdata.epilogs, call - start):
+                bad_single = True
+                first_call = call if first_call is None else first_call
     else:
         for index, scope in enumerate(xdata.scopes):
             start = scope & 0x3FFFF
-            count, ender = sequence(xdata.codes, scope >> 22)
+            count, _ = sequence(xdata.codes, scope >> 22)
 
-            if ender != END_C and calls_in(image, begin, start, start + count, xdata.length):
-                bad.add(index)
+            for call in calls_in(image, begin, start, start + count, xdata.length):
+                if not restores_lr(xdata.codes, scope >> 22, call - start):
+                    bad.add(index)
+                    first_call = call if first_call is None else first_call
 
-    return bad, bad_single
+    return bad, bad_single, first_call
 
 
 def packed_epilog_length(unwind):
@@ -213,12 +297,14 @@ def scan(image, fix, report, limit=40):
         if flag == 1:
             length = (unwind >> 2) & 0x7FF
             epilog = packed_epilog_length(unwind)
-            calls = calls_in(image, begin, length - epilog, length - 1, length)
+            calls = [call for call in calls_in(image, begin, length - epilog, length - 1, length)
+                     if not packed_restores_lr(unwind, call - (length - epilog))]
 
             if calls:
                 stats["bad packed"] += 1
                 if shown < limit:
-                    report("packed %08X at %08X: call at +%d in its end epilog" % (unwind, begin, 4 * calls[0]))
+                    report("packed %08X at %08X: its end epilog covers the call at +%d without restoring lr" %
+                           (unwind, begin, 4 * calls[0]))
                     shown += 1
                 if fix:
                     struct.pack_into("<I", image.data, table + 8 * index + 4, (unwind & ~3) | 2)
@@ -242,19 +328,19 @@ def scan(image, fix, report, limit=40):
             stats["xdata"] += 1
             stats["scopes"] += len(xdata.scopes)
 
-        bad, bad_single = check_xdata(image, begin, xdata)
+        bad, bad_single, first_call = check_xdata(image, begin, xdata)
 
         for scope in sorted(bad - xdata.bad):
             if shown < limit:
                 word = xdata.scopes[scope]
                 count, _ = sequence(xdata.codes, word >> 22)
-                call = calls_in(image, begin, word & 0x3FFFF, (word & 0x3FFFF) + count, xdata.length)[0]
-                report("xdata %08X (function %08X): epilog scope %d at +%d (%d instruction(s), then end) covers "
-                       "the call at +%d" % (unwind, begin, scope, 4 * (word & 0x3FFFF), count, 4 * call))
+                report("xdata %08X (function %08X): epilog scope %d at +%d (%d instruction(s)) covers the call at "
+                       "+%d without restoring lr" % (unwind, begin, scope, 4 * (word & 0x3FFFF), count, 4 * first_call))
                 shown += 1
 
         if bad_single and not xdata.bad_single and shown < limit:
-            report("xdata %08X (function %08X): its single end epilog covers a call" % (unwind, begin))
+            report("xdata %08X (function %08X): its single end epilog covers the call at +%d without restoring lr" %
+                   (unwind, begin, 4 * first_call))
             shown += 1
 
         xdata.bad |= bad

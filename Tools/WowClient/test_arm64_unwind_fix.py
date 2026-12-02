@@ -122,6 +122,32 @@ class UnwindFixTests(unittest.TestCase):
         self.assertEqual(stats["bad packed"], 1)
         self.assertEqual(struct.unpack_from("<I", data, 0x404)[0], (packed & ~3) | 2)
 
+    def test_call_inside_an_epilog_that_still_restores_lr_is_left_alone(self):
+        # Scope at +4: save_regp, save_fplr_x, alloc_s, end; the call at +5 unwinds through save_fplr_x: fine.
+        code = [MOV_X0, MOV_X0, MOV_X0, MOV_X0, LDP_X19, BL, LDP_FPLR, ADD_SP, RET]
+        # Codes: set_fp save_fplr_x alloc_s end | save_regp save_fplr_x alloc_s end
+        record = [0x18400009, 0x01000004, 0xE40181E1, 0x018102C8, 0xE3E3E3E4]
+        data = image(code, record, [(0, 0)])
+        struct.pack_into("<I", data, 0x400 + len(words(record)) + 4, RDATA)
+        before = bytes(data)
+        stats, lines = self.run_fix(data)
+        self.assertEqual(stats["bad scopes"], 0, lines)
+        self.assertEqual(bytes(data), before)
+
+    def test_calls_where_an_end_epilog_begins_are_left_alone(self):
+        # The unwinder runs the whole epilog there: the same as the body. Packed: CR 3, 16 byte frame, so its
+        # computed epilog is the last 3 instructions; the call is the first of them. E=1: the same with xdata.
+        packed = 1 | (6 << 2) | (3 << 21) | (1 << 23)
+        data = image([STP_FPLR, MOV_FP, NOP, BL, LDP_FPLR, RET], [], [(0, packed)])
+        stats, _ = self.run_fix(data)
+        self.assertEqual(stats["bad packed"], 0)
+        code = [STP_FPLR, MOV_FP, BL, LDP_FPLR, RET]
+        record = [0x08600005, 0xE3E481E1]  # E=1, epilog codes from index 1: save_fplr_x, end
+        data = image(code, record, [(0, 0)])
+        struct.pack_into("<I", data, 0x400 + len(words(record)) + 4, RDATA)
+        stats, _ = self.run_fix(data)
+        self.assertEqual(stats["bad single"], 0)
+
     def test_check_only_changes_nothing(self):
         code = [LDP_FPLR, ADD_SP, RET, MOV_X0, LDP_X19, BL, NOP, LDP_FPLR, ADD_SP, RET, NOP, NOP, NOP, NOP, NOP]
         record = [0x10C0000F, 0x00800000, 0x01400004, 0x00800007, 0x0181E1E5, 0xE402C8E4]
