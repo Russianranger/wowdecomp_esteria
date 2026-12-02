@@ -92,9 +92,23 @@ jobs:
         id: codec
         if: ${{ !cancelled() && steps.build_client.outcome == 'success' && matrix.arch == 'ARM64' && github.ref == 'refs/heads/non-custom' }}
         run: python Tools/RuntimeManifest/reuse_stock_xvid.py "${{ matrix.runtime_dir }}"
+      - name: Check ARM64 unwind descriptions
+        id: unwind
+        if: ${{ !cancelled() && steps.build_client.outcome == 'success' && steps.codec.outcome != 'failure' && matrix.arch == 'ARM64' }}
+        # MSVC's ARM64 shrink wrapping (off in CMakeLists.txt) described a register restore before a call as an
+        # epilog ending in ret; unwinding through that call (a Lua error, a C++ exception) made no progress and the
+        # device's Wine looped forever. Fix any such description left in the binaries this build compiled.
+        run: |
+          python -I Tools/WowClient/test_arm64_unwind_fix.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @("${{ matrix.runtime_dir }}/WowClient64.exe")
+          if ("${{ steps.codec.outcome }}" -ne 'success') { $files += "${{ matrix.runtime_dir }}/XvidDecoder.dll" }
+          python -I Tools/WowClient/arm64_unwind_fix.py --fix @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I Tools/WowClient/arm64_unwind_fix.py --check @files
       - name: Validate binary architecture and record runtime provenance
         id: runtime_manifest
-        if: ${{ !cancelled() && steps.build_client.outcome == 'success' && steps.codec.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.build_client.outcome == 'success' && steps.codec.outcome != 'failure' && steps.unwind.outcome != 'failure' }}
         run: >-
           python Tools/RuntimeManifest/generate.py
           --directory "${{ matrix.runtime_dir }}"

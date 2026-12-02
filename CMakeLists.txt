@@ -21,6 +21,13 @@ if (MSVC AND WOWDECOMP_CPU_ARM64)
     # on the desktop MSVC acquire/release contract. ARM64 defaults to ISO volatile
     # (no ordering); retain that contract until the locks use explicit atomics.
     add_compile_options(/volatile:ms)
+    # MSVC's ARM64 shrink wrapping (14.52) restored x19/x20 right before a call in the Lua parser's statement()
+    # and described that restore as an epilog ending in ret. Windows and Wine unwind a caller at its call
+    # instruction, so a Lua error's longjmp through it made no progress: native Windows raises
+    # STATUS_BAD_FUNCTION_TABLE, the device's Wine looped forever (the Thor froze at its first add-on Lua error).
+    # Build without shrink wrapping (c2's -shrink-wrapping-); arm64-client.yml still checks the linked binaries
+    # with Tools/WowClient/arm64_unwind_fix.py.
+    add_compile_options(/d2shrink-wrapping-)
 endif ()
 
 option(WOWDECOMP_RETAIL_ASSETS "Read Retail assets from local CASC or Blizzard's CDN" OFF)

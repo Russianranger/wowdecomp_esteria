@@ -92,6 +92,31 @@ off there); run [`46706377460`](https://github.com/Russianranger/wowdecomp_ester
 named `WowClient64.exe+0x400000` from that build's PDB. esteria_android v40 pins its ARM64
 artifact 15518930477. Not yet run on the Thor.
 
+**Unwinding through shrink-wrapped frames.** On v40 the Thor got past the add-on load and
+froze at the first Lua error (a syntax error in an add-on's file): the stall watch found the main
+thread at full CPU in ntdll under `luaX_lexerror`, for minutes. Lua raises errors with
+setjmp/longjmp, which MSVC makes an unwinding longjmp on ARM64 (`RtlUnwindEx` from the error
+up to the protected call). `Tools/PlatformTests/test_lua_errors.cpp` raises Lua errors with the
+client's Lua sources built like the client; its RelWithDebInfo ARM64 build fails the same way at a
+syntax error inside nested functions, on native Windows ARM64 (`STATUS_BAD_FUNCTION_TABLE`) and
+under the device's Wine (the unwind never returns), while x64 and the Release build pass. The
+frame is a fragment of the parser's `statement()`: MSVC 14.52's shrink wrapping restores
+x19/x20 right before `bl exprstat` and describes that restore as an epilog scope ending in
+`end` (`ret`). Windows and Wine look a caller up at its call instruction (return address - 4),
+find themselves in that epilog with only the `ret` left, take lr as the return address and make
+no progress. The ARM64 client is now compiled with `/d2shrink-wrapping-` (c2's
+`-shrink-wrapping-`), and `arm64-client.yml` runs `Tools/WowClient/arm64_unwind_fix.py` on the
+linked `WowClient64.exe` and `XvidDecoder.dll`: it lists any epilog description (scope, single
+end epilog or packed data) whose unwind at a call inside it would not restore lr, rewrites it so
+the unwinder uses the frame's body codes there, and fails the build if one remains. Evidence:
+the test's walk of the throw-time stack, done the way the unwinders do, stops at that fragment,
+and dumpbin shows the restore before the call (run
+[`46797314851`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46797314851)); the
+fixer finds exactly that one description in the RelWithDebInfo test and none in Release, and the
+fixed copy passes every case natively and under the device's Wine; built with
+`/d2shrink-wrapping-` (run [`46798131292`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46798131292))
+the test has 846 instead of 1,195 `.pdata` entries, nothing for the fixer, and passes both ways too.
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45
