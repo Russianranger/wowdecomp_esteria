@@ -149,7 +149,11 @@ mode now keeps an online configuration's local parts: its client tables, the pac
 `Open` still never reach its CDN storage (a miss stays a miss, reported once), and the pinned
 `versions` manifest is not written. `RetailAssetTests` checks that such a source mounts its tables
 and serves its decoded cache offline without a storage open attempt. A limit category the table
-still lacks now adds no tooltip line and sets no bag limit instead of crashing.
+still lacks now adds no tooltip line and sets no bag limit instead of crashing. Evidence at
+`63074db`: run [`46836569210`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46836569210)
+built the ARM64 and x64 clients (the unwind check found nothing to fix), ran the Retail asset
+tests on Linux and Windows and passed the native Linux ARM64 Wine job; esteria_android v42 pins
+its ARM64 artifact 15582922894. Not yet run on the Thor.
 
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
