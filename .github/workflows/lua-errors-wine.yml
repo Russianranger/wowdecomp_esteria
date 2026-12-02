@@ -1,0 +1,117 @@
+name: Lua errors under the device Wine
+# Tools/PlatformTests/test_lua_errors.cpp on native Windows ARM64 and under the exact ARM64 Wine the Android app
+# ships (esteria_android's runtime lock): the Thor's client never came back from its first Lua error.
+on:
+  push:
+    branches: [android/esteria]
+    paths:
+      - 'Tools/PlatformTests/test_lua_errors.cpp'
+      - '.github/workflows/lua-errors-wine.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # esteria_android multi-profile v40 records: its runtime lock pins the device Wine (wine-10.13 a6844d1).
+  INTEGRATION_REF: d445f47caf205edfcea59229f9e2964ca22b1911
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build the Lua error test for ARM64
+        run: |
+          cmake -S Tools/PlatformTests -B build/platform -G "Visual Studio 18 2026" -A ARM64 -DWOWDECOMP_TEST_XVID=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/platform --config Release --target test_lua_errors --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run it on native Windows ARM64
+        run: |
+          & .\build\platform\Release\test_lua_errors.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lua-errors-arm64-${{ github.sha }}
+          path: |
+            build/platform/Release/test_lua_errors.exe
+            build/platform/Release/test_lua_errors.pdb
+          retention-days: 14
+  wine:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the integration repository that pins the device Wine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Russianranger/esteria_android
+          ref: ${{ env.INTEGRATION_REF }}
+          path: integration
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lua-errors-arm64-${{ github.sha }}
+          path: test
+      - name: Stage the device Wine
+        run: |
+          test "$(uname -m)" = aarch64
+          python3 integration/tools/prepare_runtime.py --download --cache "$RUNNER_TEMP/wine-cache" --stage "$RUNNER_TEMP/wine"
+          ls "$RUNNER_TEMP/wine/rootfs/opt/wine/lib/wine/aarch64-windows" | head -5
+      - name: Run the test under the device Wine
+        run: |
+          cat > "$RUNNER_TEMP/guest.sh" <<'EOS'
+          root="$1"; shift
+          exec chroot "$root" /usr/bin/env -i PATH=/opt/wine/bin:/usr/bin:/bin LANG=C.UTF-8 HOME=/test/home \
+            WINEPREFIX=/test/prefix WINEARCH=win64 WINEDLLOVERRIDES='winemenubuilder,mshtml,mscoree=' \
+            WINEESYNC=0 WINEFSYNC=0 FEX_DISABLETELEMETRY=1 "$@"
+          EOS
+          cat > "$RUNNER_TEMP/run.sh" <<'EOS'
+          set -u
+          root="$1"; out="$2"; guest="$4"
+          for source in /dev /proc /sys; do mkdir -p "$root$source"; mount --bind "$source" "$root$source"; done
+          mkdir -p "$root/test/home" "$root/test/prefix"
+          cp "$3" "$root/test/test_lua_errors.exe"
+          timeout 300 bash "$guest" "$root" WINEDEBUG=-all /opt/wine/bin/wine wineboot.exe -u > "$out/wineboot.log" 2>&1
+          echo "wineboot exit $?"
+          for variant in device plain; do
+            extra=FEX_DISABLETELEMETRY=1; [ "$variant" = device ] && extra=WINE_ANDROID_PRIVATE_PE_COPY=1
+            timeout 120 bash "$guest" "$root" "$extra" WINEDEBUG=-all,err+all /opt/wine/bin/wine /test/test_lua_errors.exe > "$out/$variant.log" 2>&1
+            echo "$variant exit $?"
+            cat "$out/$variant.log"
+          done
+          # The unwinder's own trace while the errors are raised (bounded).
+          timeout 60 bash "$guest" "$root" WINE_ANDROID_PRIVATE_PE_COPY=1 WINEDEBUG=-all,err+all,+seh,+unwind \
+            /opt/wine/bin/wine /test/test_lua_errors.exe 2>&1 | head -c 4000000 > "$out/seh.log"
+          echo "seh trace bytes $(wc -c < "$out/seh.log")"
+          timeout 30 bash "$guest" "$root" /opt/wine/bin/wineserver -k || true
+          EOS
+          mkdir -p "$RUNNER_TEMP/out"
+          sudo -n unshare --mount --propagation private --pid --fork --kill-child=SIGKILL --mount-proc \
+            bash "$RUNNER_TEMP/run.sh" "$RUNNER_TEMP/wine/rootfs" "$RUNNER_TEMP/out" "$GITHUB_WORKSPACE/test/test_lua_errors.exe" \
+            "$RUNNER_TEMP/guest.sh"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/out"
+          echo "--- first 400 lines of the unwinder trace"
+          head -400 "$RUNNER_TEMP/out/seh.log"
+          echo "--- last 200 lines of the unwinder trace"
+          tail -200 "$RUNNER_TEMP/out/seh.log"
+      - name: Compare the device Wine's unwinding sources with upstream wine-10.13
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
+          gh release download v0.2.0 -R Russianranger/uo-android-launcher -p wine-arm64ec-source.tar.gz
+          tar -xzf wine-arm64ec-source.tar.gz --wildcards '*dlls/ntdll/unwind.c' '*dlls/ntdll/signal_arm64.c' \
+            '*dlls/msvcrt/except_arm64.c' '*dlls/kernelbase/thread.c' '*dlls/ntdll/loader.c' '*VERSION' 2>/dev/null || true
+          find . -name VERSION -exec cat {} \;
+          for file in dlls/ntdll/unwind.c dlls/ntdll/signal_arm64.c dlls/msvcrt/except_arm64.c dlls/kernelbase/thread.c; do
+            fork="$(find . -path "*/$file" | head -1)"
+            curl -fsSL "https://raw.githubusercontent.com/wine-mirror/wine/wine-10.13/$file" -o upstream.c || continue
+            echo "=== $file: fork vs wine-10.13"
+            diff -u upstream.c "$fork" | head -300 || true
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: lua-errors-wine-${{ github.sha }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14
