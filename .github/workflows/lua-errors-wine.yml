@@ -49,6 +49,15 @@ jobs:
           # The client builds RelWithDebInfo (/Ob1): the same Lua sources inline differently, so their unwind data differs.
           cmake --build build/platform --config RelWithDebInfo --target test_lua_errors --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build it without shrink wrapping
+        # /d2shrink-wrapping- (c2's -shrink-wrapping-): the switch the client build uses.
+        run: |
+          cmake -S Tools/PlatformTests -B build/nosw -G "Visual Studio 18 2026" -A ARM64 -DWOWDECOMP_TEST_XVID=OFF -DWOWDECOMP_TEST_NO_SHRINK_WRAP=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/nosw --config RelWithDebInfo --target test_lua_errors --parallel 4 -- /v:n | Select-String 'shrink-wrapping|warning D|error' | Select-Object -First 5
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build/platform/RelWithDebInfoNoShrinkWrap | Out-Null
+          Copy-Item build/nosw/RelWithDebInfo/test_lua_errors.exe, build/nosw/RelWithDebInfo/test_lua_errors.pdb build/platform/RelWithDebInfoNoShrinkWrap/
       - name: Fix the unwind data of a copy
         # Tools/WowClient/arm64_unwind_fix.py: epilog descriptions that cover a call (MSVC ARM64 shrink wrapping).
         run: |
@@ -62,6 +71,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I Tools/WowClient/arm64_unwind_fix.py --check build/platform/RelWithDebInfoFixed/test_lua_errors.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Without shrink wrapping there should be nothing to fix.
+          python -I Tools/WowClient/arm64_unwind_fix.py build/platform/RelWithDebInfoNoShrinkWrap/test_lua_errors.exe
       - name: Look for the compiler's shrink wrapping switches
         continue-on-error: true
         run: |
@@ -93,7 +104,7 @@ jobs:
             & $dumpbin /nologo /disasm "/range:$from,$to" $file
           }
           $failed = 0
-          foreach ($config in 'Release', 'RelWithDebInfo', 'RelWithDebInfoFixed') {
+          foreach ($config in 'Release', 'RelWithDebInfo', 'RelWithDebInfoFixed', 'RelWithDebInfoNoShrinkWrap') {
             $exe = ".\build\platform\$config\test_lua_errors.exe"
             $out = & $exe
             $code = $LASTEXITCODE
@@ -122,6 +133,8 @@ jobs:
             build/platform/RelWithDebInfo/test_lua_errors.pdb
             build/platform/RelWithDebInfoFixed/test_lua_errors.exe
             build/platform/RelWithDebInfoFixed/test_lua_errors.pdb
+            build/platform/RelWithDebInfoNoShrinkWrap/test_lua_errors.exe
+            build/platform/RelWithDebInfoNoShrinkWrap/test_lua_errors.pdb
           retention-days: 14
   wine:
     needs: build
@@ -159,9 +172,10 @@ jobs:
           cp "$tests/Release/test_lua_errors.exe" "$root/test/release.exe"
           cp "$tests/RelWithDebInfo/test_lua_errors.exe" "$root/test/relwithdebinfo.exe"
           cp "$tests/RelWithDebInfoFixed/test_lua_errors.exe" "$root/test/relwithdebinfofixed.exe"
+          cp "$tests/RelWithDebInfoNoShrinkWrap/test_lua_errors.exe" "$root/test/relwithdebinfonoshrinkwrap.exe"
           timeout 300 bash "$guest" "$root" WINEDEBUG=-all /opt/wine/bin/wine wineboot.exe -u > "$out/wineboot.log" 2>&1
           echo "wineboot exit $?"
-          for build in release relwithdebinfo relwithdebinfofixed; do
+          for build in release relwithdebinfo relwithdebinfofixed relwithdebinfonoshrinkwrap; do
             for variant in device plain; do
               extra=FEX_DISABLETELEMETRY=1; [ "$variant" = device ] && extra=WINE_ANDROID_PRIVATE_PE_COPY=1
               timeout 120 bash "$guest" "$root" "$extra" WINEDEBUG=-all,err+all /opt/wine/bin/wine "/test/$build.exe" \
