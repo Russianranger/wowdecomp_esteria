@@ -120,17 +120,21 @@ Evidence at `307ba56`: run
 [`46798584152`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46798584152)
 built the ARM64 client with the switch (the check found nothing to fix in its 60,781 `.pdata`
 entries or in `XvidDecoder.dll`), built x64 and passed the native Linux ARM64 Wine job.
-esteria_android v41 pins its ARM64 artifact 15564674417. Not yet run on the Thor.
+esteria_android v41 pins the next build, `a9f5079` (below), which adds only the scan change.
 
 **File system hash scan.** The same v40 sessions paused twice for about two minutes: at the start
-(the first font load) and at Enter World (`PlaySound` after the client wrote `AddOns.txt`, which
-rebuilds the hash). Both times the main thread was listing the client folder recursively for
+(the first font load) and at Enter World (`PlaySound`, after the client had written a file such as
+`AddOns.txt`, which rebuilds the hash). Both times the main thread was listing the client folder recursively for
 SFile's loose-file hash (`System_SFile2::BuildFileSystemHash`), and listing a folder under Wine
 stats every file in it, about 2 ms a file on the Thor's SD card. `FindFile` hands every name in a
 Retail source's namespace (`Retail\`, `HotS\`, `Forever\`) to that source before it looks at the
 hash, so the scan now skips Data's folders of those names (`Retail::IsCdnPath`), which hold
 39,648 of the Esteria client's 52,433 files; no lookup changes. `RetailAssetTests` checks which
-folder names count.
+folder names count. Evidence at `a9f5079`: run
+[`46801367747`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/46801367747)
+built the ARM64 and x64 clients (the unwind check again found nothing to fix), ran the Retail
+asset tests on Linux and Windows and passed the native Linux ARM64 Wine job. esteria_android v41
+pins its ARM64 artifact 15566804147. Not yet run on the Thor.
 
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
