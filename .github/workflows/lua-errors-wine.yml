@@ -54,8 +54,10 @@ jobs:
         run: |
           cmake -S Tools/PlatformTests -B build/nosw -G "Visual Studio 18 2026" -A ARM64 -DWOWDECOMP_TEST_XVID=OFF -DWOWDECOMP_TEST_NO_SHRINK_WRAP=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build/nosw --config RelWithDebInfo --target test_lua_errors --parallel 4 -- /v:n | Select-String 'shrink-wrapping|warning D|error' | Select-Object -First 5
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/nosw --config RelWithDebInfo --target test_lua_errors --parallel 4 -- /v:n > nosw-build.log
+          $code = $LASTEXITCODE
+          Select-String -Path nosw-build.log -Pattern 'shrink-wrapping|warning D|error C|C1007' | Select-Object -First 8 | ForEach-Object { $_.Line }
+          if ($code -ne 0) { exit $code }
           New-Item -ItemType Directory -Force build/platform/RelWithDebInfoNoShrinkWrap | Out-Null
           Copy-Item build/nosw/RelWithDebInfo/test_lua_errors.exe, build/nosw/RelWithDebInfo/test_lua_errors.pdb build/platform/RelWithDebInfoNoShrinkWrap/
       - name: Fix the unwind data of a copy
