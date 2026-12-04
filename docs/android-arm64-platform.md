@@ -155,6 +155,22 @@ built the ARM64 and x64 clients (the unwind check found nothing to fix), ran the
 tests on Linux and Windows and passed the native Linux ARM64 Wine job; esteria_android v42 pins
 its ARM64 artifact 15582922894. Not yet run on the Thor.
 
+**Bind confirmations for items equipped from a bag.** On v45 the Thor crashed when a bind-on-equip
+bow was equipped from a bag and the bind confirmation accepted: `0xC0000005` reading
+`0x706C622E47` at `WowClient64.exe+0x5E66E0`, `CGPlayer_C::AutoEquipItemToSlot` called from
+`ClearPendingEquip` (`EquipPendingItem`), with an item pointer made of heap bytes (`7.blp`). The
+offsets were named by symbolize run
+[`47266564109`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/47266564109),
+which can now also print the instructions around a faulting address with their source lines.
+`AutoEquipItem` and `SwapItems` record a pending swap by source container and slot and never set
+`m_item`; `TSGrowableArray` constructs a grown element with plain `new (p) T`, so a new
+`ITEMSWAP`'s fields were indeterminate and accepting the confirmation took the `m_item` branch.
+`ITEMSWAP` now starts in the state `ClearPendingEquip` leaves behind, and `FindEmptySwapIndex`
+resets the record it hands out. Evidence at `4643054`: run
+[`47266957702`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/47266957702)
+built the ARM64 and x64 clients and passed the native Linux ARM64 Wine job; esteria_android pins
+its ARM64 artifact 15809912153. Not yet run on the Thor.
+
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
 Grunt modes. This does not cover the GxEffects passes, the HD visual sets, Esteria's 45
