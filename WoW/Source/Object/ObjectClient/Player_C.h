@@ -41,13 +41,17 @@ struct InspectData {
 
 class ItemSetRec;
 
+// A pending equip or swap that waits for item stats or a bind confirmation. A new record is empty, the
+// state ClearPendingEquip and the stats callbacks leave behind: TSGrowableArray constructs grown
+// elements with plain `new (p) T`, which left these fields indeterminate, and a bind confirmation for
+// an item equipped from a bag (no m_item) then equipped through whatever the heap held there.
 struct ITEMSWAP {
-    /* 0000 */ WOWGUID m_srcContainer;
-    /* 0008 */ WOWGUID m_dstContainer;
-    /* 0010 */ uint32_t m_srcSlot;
-    /* 0014 */ uint32_t m_dstSlot;
-    /* 0018 */ int32_t m_itemId;
-    /* 001C */ CGItem_C* m_item;
+    /* 0000 */ WOWGUID m_srcContainer = WOWGUID();
+    /* 0008 */ WOWGUID m_dstContainer = WOWGUID();
+    /* 0010 */ uint32_t m_srcSlot = 0xFFFFFFFF;
+    /* 0014 */ uint32_t m_dstSlot = 0xFFFFFFFF;
+    /* 0018 */ int32_t m_itemId = 0;
+    /* 001C */ CGItem_C* m_item = nullptr;
 };
 
 struct TRADESKILLLINE : public TSHashObject<TRADESKILLLINE, HASHKEY_NONE> {

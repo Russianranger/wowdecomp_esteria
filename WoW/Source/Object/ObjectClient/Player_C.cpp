@@ -2421,6 +2421,10 @@ uint32_t FindEmptySwapIndex() {
         s_itemSwaps.SetCount(s_itemSwaps.m_count + 1);
     }
 
+    // Callers fill only the fields their kind of swap uses; the rest must read as empty (no item
+    // pointer, no destination), never as what a reused or newly grown record held before.
+    s_itemSwaps.m_data[index] = ITEMSWAP();
+
     return index;
 }
 
