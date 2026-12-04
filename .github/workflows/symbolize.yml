@@ -2,7 +2,8 @@ name: Symbolize client stack offsets
 # Names the functions behind WowClient64.exe+0x... offsets from a stall or crash report, with the PDB of the
 # exact build that produced them (the run and artifact the report's client revision came from).
 # Dispatch it with inputs, or push .github/symbolize/request.json:
-#   {"run_id": 123, "artifact": "client-ARM64-<commit>", "offsets": "WowClient64.exe+0x1234 ..."}
+#   {"run_id": 123, "artifact": "client-ARM64-<commit>", "offsets": "WowClient64.exe+0x1234 ...",
+#    "disassemble": "WowClient64.exe+0x1234"}   (optional: the instructions around a faulting address)
 on:
   push:
     branches: [android/esteria]
@@ -50,8 +51,9 @@ jobs:
           assert re.fullmatch(r'[0-9]{1,20}', run_id), 'run_id'
           assert re.fullmatch(r'client-(ARM64|x64)-[0-9a-f]{40}', artifact), 'artifact'
           offsets = ' '.join(re.findall(r'[A-Za-z0-9_.-]+\+0x[0-9A-Fa-f]+', request['offsets']))
+          disassemble = ' '.join(re.findall(r'WowClient64\.exe\+0x[0-9A-Fa-f]{1,8}', request.get('disassemble', ''))[:4])
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              output.write(f'run_id={run_id}\nartifact={artifact}\noffsets={offsets}\n')
+              output.write(f'run_id={run_id}\nartifact={artifact}\noffsets={offsets}\ndisassemble={disassemble}\n')
               output.write('directory=bin/Win/' + ('ARM64' if '-ARM64-' in artifact else '') + '\n')
           PY
       - name: Download the reported build's binaries and PDB
@@ -64,6 +66,7 @@ jobs:
       - name: Name the offsets
         env:
           OFFSETS: ${{ steps.request.outputs.offsets }}
+          DISASSEMBLE: ${{ steps.request.outputs.disassemble }}
           BINARIES: artifact/${{ steps.request.outputs.directory }}
         run: |
           set -euo pipefail
@@ -98,4 +101,31 @@ jobs:
                   print('    ' + line)
               if result.returncode or result.stderr.strip():
                   print('    (symbolizer: ' + result.stderr.strip()[:300] + ')')
+          # The instructions around a faulting address, each named by its source line, so the field a
+          # bad pointer was read from can be told apart.
+          objdump = symbolizer.replace('llvm-symbolizer', 'llvm-objdump')
+          base = 0x140000000
+          for token in os.environ.get('DISASSEMBLE', '').split():
+              offset = int(token.partition('+0x')[2], 16)
+              start, stop = max(offset - 0x180, 0), offset + 0x60
+              result = subprocess.run([objdump, '-d', '--no-show-raw-insn', f'--start-address={hex(base + start)}',
+                                       f'--stop-address={hex(base + stop)}', exe], capture_output=True, text=True, timeout=300)
+              print(f'\n{token} disassembly (WowClient64.exe+{start:#x} .. +{stop:#x}):')
+              lines = [line for line in result.stdout.splitlines() if re.match(r'\s*14[0-9a-f]{7}:', line)]
+              addresses = [int(line.split(':')[0], 16) - base for line in lines]
+              names = {}
+              if addresses:
+                  named = subprocess.run([symbolizer, '--obj=' + exe, '--relative-address', '--demangle', '--no-inlines']
+                                         + [hex(address) for address in addresses], capture_output=True, text=True, timeout=300)
+                  blocks = [block.splitlines() for block in named.stdout.strip().split('\n\n')]
+                  names = {address: ' at '.join(block[:2]) for address, block in zip(addresses, blocks)}
+              last = None
+              for line, address in zip(lines, addresses):
+                  where = names.get(address, '')
+                  if where != last:
+                      print('        ; ' + where)
+                      last = where
+                  print(('  >>' if address == offset else '    ') + line.strip())
+              if result.returncode or result.stderr.strip():
+                  print('    (objdump: ' + result.stderr.strip()[:300] + ')')
           PY

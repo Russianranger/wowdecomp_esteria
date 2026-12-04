@@ -1,1 +1,1 @@
-{"run_id": 46801367747, "artifact": "client-ARM64-a9f507927fa0e61f996bcac7fe0adee812909933", "offsets": "WowClient64.exe+0x678CE4 WowClient64.exe+0x678CDC WowClient64.exe+0x678CE8"}
+{"run_id": 46836569210, "artifact": "client-ARM64-63074db0e62bccb9f6b1709eabcb023e07372566", "offsets": "WowClient64.exe+0x5E66E0 WowClient64.exe+0x5E66E4 WowClient64.exe+0x5E8EC0 WowClient64.exe+0x724B74 WowClient64.exe+0xE88E00 WowClient64.exe+0x6F1990 WowClient64.exe+0x6DBBCC WowClient64.exe+0xFB314 WowClient64.exe+0x2E3BD8", "disassemble": "WowClient64.exe+0x5E66E0 WowClient64.exe+0x5E8EC0"}
