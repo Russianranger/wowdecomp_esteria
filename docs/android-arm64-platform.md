@@ -168,8 +168,8 @@ which can now also print the instructions around a faulting address with their s
 `ITEMSWAP` now starts in the state `ClearPendingEquip` leaves behind, and `FindEmptySwapIndex`
 resets the record it hands out. Evidence at `4643054`: run
 [`47266957702`](https://github.com/Russianranger/wowdecomp_esteria/actions/runs/47266957702)
-built the ARM64 and x64 clients and passed the native Linux ARM64 Wine job; esteria_android pins
-its ARM64 artifact 15809912153. Not yet run on the Thor.
+built the ARM64 and x64 clients and passed the native Linux ARM64 Wine job; esteria_android v46
+pins its ARM64 artifact 15809912153. Not yet run on the Thor.
 
 The graphics flags come from the fixture executables on the runner's software Vulkan
 adapter. The client itself runs only in its entry-only, offline, loopback and synthetic
