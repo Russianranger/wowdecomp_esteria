@@ -14,6 +14,30 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(cmake/TargetArchitecture.cmake)
+get_filename_component(AZEROTHPLEX_DEFAULT_SOURCE "${CMAKE_SOURCE_DIR}/../AzerothPlex" ABSOLUTE)
+set(AZEROTHPLEX_SOURCE_DIR "${AZEROTHPLEX_DEFAULT_SOURCE}" CACHE PATH "AzerothPlex source checkout")
+set(AZEROTHPLEX_RUNTIME_DIR "${AZEROTHPLEX_SOURCE_DIR}/build/native-host/Release"
+    CACHE PATH "Directory containing the native AzerothPlex worker and libmpv")
+set(plex_default OFF)
+if (EXISTS "${AZEROTHPLEX_SOURCE_DIR}/host/VideoShared.hpp"
+    AND EXISTS "${AZEROTHPLEX_RUNTIME_DIR}/wxl-video-host.exe"
+    AND EXISTS "${AZEROTHPLEX_RUNTIME_DIR}/libmpv-2.dll")
+    set(plex_default ON)
+endif ()
+option(WOWDECOMP_EXTENSION_AZEROTHPLEX "Build the native AzerothPlex player" ${plex_default})
+
+function(stage_azeroth_plex target)
+    if (WOWDECOMP_EXTENSION_AZEROTHPLEX)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/Plex"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${AZEROTHPLEX_RUNTIME_DIR}/wxl-video-host.exe"
+                "${AZEROTHPLEX_RUNTIME_DIR}/libmpv-2.dll"
+                "$<TARGET_FILE_DIR:${target}>/Plex"
+            VERBATIM)
+    endif ()
+endfunction()
+
 include(cmake/ExtendedLimits.cmake)
 
 if (MSVC AND WOWDECOMP_CPU_ARM64)
@@ -159,6 +183,17 @@ foreach (target Wow WowClient MapViewer M2Viewer GxTest MpqTest BlpTest DbcTest 
         target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/waystone.rc)
     endif ()
 endforeach ()
+
+# Allow MSVC to inline hot paths across the client/engine library boundary.
+# Keep the normal incremental development build and third-party libraries intact.
+option(WOW_RENDER_IPO "Link-time optimization for x64 Release rendering" OFF)
+if (WOW_RENDER_IPO AND MSVC AND WOWDECOMP_ARCH_64)
+    foreach (target Wow WorldClient Gx GxVulkan Model2 Tempest Ui)
+        if (TARGET ${target})
+            set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+        endif ()
+    endforeach ()
+endif ()
 
 # Embed the native cursor art: release clients intentionally disable loose-file reads.
 configure_file(Addons/Cursors/CursorThemes.rc.in CursorThemes.rc @ONLY)

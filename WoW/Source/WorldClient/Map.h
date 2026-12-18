@@ -164,6 +164,34 @@ class CMap {
     static uint32_t version;
     static int32_t bPreload;
     static int32_t s_isStreamingMode;
+    // Not in the original: seamless-ocean spike; Unload keeps GPU/model caches and Load waits only for the view.
+    static bool s_softSwap;
+    // Not in the original: seamless-ocean spike load profiler; ProfileMark(nullptr) restarts the clock.
+    static bool s_profileLoad;
+    static bool s_softSwapNoWait;
+    // Spike: keep parsed areas/chunks/liquids/defs across the swap (destination tiles must be identical).
+    static bool s_softSwapAdopt;
+    // Per-tile adopt: unless s_softSwapKeepAll, Unload purges loaded areas whose s_softSwapKeep[64 * y + x] is 0
+    // (filled from the sea map's .seamless manifest); counts of the last adopt are kept for the log.
+    static bool s_softSwapKeepAll;
+    static uint8_t s_softSwapKeep[4096];
+    static uint32_t s_softSwapKept;
+    static uint32_t s_softSwapPurged;
+    // Not in the original: EsteriaWoW seamless ocean frame union. On a continent or its sea map (oceanMaps pair whose
+    // sea .seamless manifest names the continent) the tile table is both WDTs: every tile the sea has is read from
+    // the sea's directory (byte copies of continent tiles, or ocean replacing tiles the client cannot load), the rest
+    // from the continent's. Both maps build the same table, so a handoff between them keeps the loaded terrain
+    // (SeamlessRetarget). s_unionSibling is the other map's ID, or -1 without a union. Both maps light with the
+    // continent's Light.dbc entries (s_unionContinent): the sea maps have none, and the fallback's blue fog changed
+    // at every handoff.
+    static int32_t s_unionSibling;
+    static int32_t s_unionContinent;
+    static char s_unionDir[2][64]; // [0] continent, [1] sea
+    static uint8_t s_unionSea[4096];
+    // Spike: until this OsGetAsyncTimeMs() time, PreUpdateAreas does not block on in-view tile reads.
+    static uint32_t s_noBlockUntil;
+    static char s_loadProfile[768];
+    static void ProfileMark(const char* step);
     static bool s_enableTriangleStrips;
     static bool enableSpecular;
     static bool enablePixelShaders;
@@ -261,6 +289,8 @@ class CMap {
     static void Load(const char* mapName, int32_t zoneID);
     static void LoadTex();
     static void LoadWdt();
+    static void LoadUnion();
+    static bool SeamlessRetarget(const char* mapName, int32_t zoneID);
     static CTexture* LoadTexture(const char* fileName);
     static int32_t SafeOpen(const char* fileName, SFileImpl** file);
     static int32_t SafeRead(const char* fileName, SFileImpl* file, void* buffer, uint32_t size);
@@ -401,6 +431,9 @@ class CMap {
     static CFacet* BuildImpassableFacets(World::FacetData* facets, C3Vector* up, C3Vector* edge, C3Vector* normal, C3Vector* origin);
     static void CreateImpassableFacets(CMapChunk* chunk, CAaBox* box, World::FacetData* facets);
     static bool CreateFlightBoundsFacets(int32_t areaX, int32_t areaY, CAaBox* box, World::FacetData* facets);
+    // Esteria: extra collision triangles for a query box (Extensions/Foundation's house skirts); added after the
+    // map objects, so terrain and models gather as before.
+    static void (*s_extraFacets)(const CAaBox& box, World::FacetData* facets);
     static void AppendMapObjFacets(CMapDoodadDef* def, CAaBox* box, World::FacetData* facets);
     static bool GetDoodadDefFacets(TSList<CMapBaseObjLink, TSGetExplicitLink<CMapBaseObjLink> >* linkList, CAaBox* box, World::FacetData* facets, uint32_t flags);
     static int32_t GetFlightBounds(const C3Vector& pos, float* height, int32_t which);

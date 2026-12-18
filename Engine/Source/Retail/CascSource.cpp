@@ -167,6 +167,79 @@ struct CascSource::Impl {
     std::map<std::string, Reference> dependencies;
     std::map<std::string, std::array<uint32_t, 2>> terrainTiles; // <map>_<x>_<y>.adt -> obj0, tex0 (root is the dependency)
     std::map<uint32_t, TileTextures> terrainEdges; // by _tex0 FileDataID
+    // Not in the original: Retail maps placed inside one of our maps (the seamless seas' landmasses), from the `places`
+    // registry. A place's tiles are registered under the host map's tile names, shifted, the first time anything in
+    // the host's folder is asked for; reading one moves the prepared tile by the same shift (ShiftAdt).
+    struct Place {
+        std::string prefix;          // world/maps/<host>/<host>_
+        uint32_t wdt = 0, index = 0; // Retail WDT FileDataID; 1-31, the top five bits of the place's object unique IDs
+        int dx = 0, dy = 0;          // Retail tile + (dx, dy) = host tile
+        uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; // Retail tiles taken, inclusive
+        bool expanded = false;
+        // Not in the original: a floating place (Zephras Isle). Per place tile (x, y), 2048 bytes of fine holes to cut
+        // (FloatAdt); an ocean layer goes in at `sea` under every chunk of every tile of the place.
+        struct Floats {
+            float sea = 0;
+            std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> cut;
+            // Not in the original: a place sunk into the sea instead (SinkAdt): per tile, vertex bits lowered to `floor`.
+            float floor = 0;
+            std::map<std::pair<uint32_t, uint32_t>, std::vector<uint8_t>> sink;
+            float lift = 0; // yards the whole place moves up (negative: down), before sink and sea (LiftAdt)
+            std::vector<ExtraDoodad> doodads; // the underside rocks (AddDoodads), in the place's placement space
+        };
+        std::shared_ptr<const Floats> floats;
+    };
+    std::vector<Place> places;
+    struct TileFloat { float sea = 0; std::vector<uint8_t> cut; uint32_t x = 0, y = 0; std::vector<ExtraDoodad> doodads;
+        float floor = 0; std::vector<uint8_t> sink; float lift = 0; };
+    std::map<std::string, TileFloat> tileFloat; // host tile name -> its float cut, for floating places only
+    std::map<std::string, std::array<int, 3>> tileShift; // host tile name -> dx, dy, place index
+
+    void ExpandPlaces(const std::string& key) {
+        std::map<uint32_t, std::vector<WdtTile>> wdts; // a place may be many rows (strips) of one Retail map
+        for (auto& place : places) {
+            const auto folder = place.prefix.substr(0, place.prefix.find_last_of('/') + 1);
+            if (place.expanded || key.compare(0, folder.size(), folder) != 0) continue;
+            place.expanded = true; // once, even on failure: a broken place must not refetch on every file open
+            auto cached = wdts.find(place.wdt);
+            if (cached == wdts.end()) {
+                std::vector<uint8_t> raw, prepared;
+                std::vector<WdtTile> read;
+                std::string error;
+                if (!Fetch(Reference{place.wdt}, "", raw, error) || !PrepareWdt(raw, prepared, read, error)) {
+                    std::ofstream("Logs/RetailAssets.log", std::ios::app) << "place " << place.wdt << " in "
+                        << place.prefix << ": " << error << "\n";
+                    read.clear();
+                }
+                cached = wdts.emplace(place.wdt, std::move(read)).first;
+            }
+            for (const auto& t : cached->second) {
+                const int hx = int(t.x) + place.dx, hy = int(t.y) + place.dy;
+                if (t.x < place.x0 || t.x > place.x1 || t.y < place.y0 || t.y > place.y1 || hx < 0 || hx > 63 || hy < 0 || hy > 63)
+                    continue;
+                const auto name = place.prefix + std::to_string(hx) + "_" + std::to_string(hy) + ".adt";
+                dependencies[name] = Reference{t.root};
+            // Use the host coordinates after the placement shift.
+            if (t.mapTexture) dependencies[name + ".blp"] = Reference{t.mapTexture};
+                terrainTiles[name] = {t.obj0, t.tex0};
+                tileShift[name] = {place.dx, place.dy, int(place.index)};
+                if (place.floats) {
+                    const auto cut = place.floats->cut.find({t.x, t.y});
+                    TileFloat f{place.floats->sea,
+                        cut != place.floats->cut.end() ? cut->second : std::vector<uint8_t>(256 * 8), t.x, t.y, {}};
+                    const auto sink = place.floats->sink.find({t.x, t.y});
+                    if (sink != place.floats->sink.end()) { f.floor = place.floats->floor; f.sink = sink->second; }
+                    f.lift = place.floats->lift;
+                    constexpr float kTile = 1600.0f / 3.0f;
+                    for (const auto& d : place.floats->doodads) // every rock whose reach overlaps this tile
+                        if (d.position[0] + d.radius >= t.x * kTile && d.position[0] - d.radius < (t.x + 1) * kTile &&
+                            d.position[2] + d.radius >= t.y * kTile && d.position[2] - d.radius < (t.y + 1) * kTile)
+                            f.doodads.push_back(d);
+                    tileFloat[name] = std::move(f);
+                }
+            }
+        }
+    }
     std::map<std::string, std::pair<std::shared_ptr<Model>, size_t>> models;
     std::map<std::string, uint32_t> cachedSizes;
     std::set<uint32_t> characterModels;
@@ -229,6 +302,7 @@ struct CascSource::Impl {
 
     bool Resolve(const std::string& name, Reference& ref, std::string& internal, std::string& error) {
         if (!SafeName(name)) return Failure(error, "Invalid Retail virtual path");
+        if (!places.empty() && name.compare(0, 11, "world/maps/") == 0) ExpandPlaces(name);
         const auto sourcePath = sourcePaths.find(name);
         if (sourcePath != sourcePaths.end()) { internal = sourcePath->second; return true; }
         const auto dep = dependencies.find(name);
@@ -396,7 +470,7 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
     }
     for (const auto& value : values) {
         if (value.first != "mode" && value.first != "path" && value.first != "product" && value.first != "region" &&
-            value.first != "build" && value.first != "locale" && value.first != "aliases" && value.first != "listfile" && value.first != "keys" && value.first != "equipment" && value.first != "tables" && value.first != "cache" && value.first != "cdn" && value.first != "version" && value.first != "paths")
+            value.first != "build" && value.first != "locale" && value.first != "aliases" && value.first != "listfile" && value.first != "keys" && value.first != "equipment" && value.first != "tables" && value.first != "cache" && value.first != "cdn" && value.first != "version" && value.first != "paths" && value.first != "places")
             return Failure(error, "Unknown Retail CASC config key");
     }
     if (values["mode"] != "online" && values["mode"] != "local" && values["mode"] != "files") return Failure(error, "mode must be online, local or files");
@@ -412,7 +486,7 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
     if (s.kind == SourceKind::HotS && values["product"].empty()) s.product = "hero";
     if (s.kind == SourceKind::HotS ? s.product != "hero" :
         (s.product != "wow" && s.product != "wowt" && s.product != "wow_beta" &&
-        !(s.kind == SourceKind::Forever && s.product == "wow_classic_beta"))) return Failure(error, "Unsupported CDN product for this source");
+        !(s.kind == SourceKind::Forever && (s.product == "wowf" || s.product == "wow_classic_beta")))) return Failure(error, "Unsupported CDN product for this source");
     if (s.region.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos || s.region.empty())
         return Failure(error, "Invalid Retail region");
     s.build = Normalize(values["build"]);
@@ -519,6 +593,110 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
     }
     std::map<uint32_t, HandItemAppearance> handItems;
     std::map<std::string, std::string> sourcePaths;
+    std::vector<Impl::Place> places;
+    if (!values["places"].empty()) {
+        std::ifstream csv(absolute(values["places"]));
+        if (!csv) return Failure(error, "Cannot read Retail places");
+        while (std::getline(csv, line)) {
+            line = Trim(line);
+            if (line.empty() || line[0] == '#') continue;
+            // host directory;Retail WDT FileDataID;dx;dy;place index;x0;y0;x1;y1[;float mask file]
+            std::vector<std::string> f;
+            for (size_t at = 0;;) {
+                const auto next = line.find(';', at);
+                f.push_back(Trim(line.substr(at, next == std::string::npos ? next : next - at)));
+                if (next == std::string::npos) break;
+                at = next + 1;
+            }
+            Impl::Place place;
+            uint32_t dx = 0, dy = 0;
+            const auto whole = [](const std::string& text, uint32_t& out) { // Number refuses 0: shifts and tiles may be 0
+                return text == "0" ? (out = 0, true) : Number(text, out);
+            };
+            const auto shift = [&](const std::string& text, uint32_t& out) {
+                return !text.empty() && (text[0] == '-' ? Number(text.substr(1), out) && (out = uint32_t(-int(out)), true) : whole(text, out));
+            };
+            if ((f.size() != 9 && f.size() != 10) || f[0].empty() || f[0].find_first_of("/\\.") != std::string::npos || !Number(f[1], place.wdt)
+                || !shift(f[2], dx) || !shift(f[3], dy) || !Number(f[4], place.index) || place.index == 0 || place.index > 31
+                || !whole(f[5], place.x0) || !whole(f[6], place.y0) || !whole(f[7], place.x1) || !whole(f[8], place.y1))
+                return Failure(error, "Retail places rows must be host;wdtFileDataID;dx;dy;index(1-31);x0;y0;x1;y1[;floatMask]");
+            place.dx = int(dx);
+            place.dy = int(dy);
+            const auto dir = Normalize(f[0]);
+            place.prefix = "world/maps/" + dir + "/" + dir + "_";
+            if (f.size() == 10 && !f[9].empty()) { // floating place: <float file> rows "sea;<z>" and "<x>;<y>;<4096 hex>"
+                auto floats = std::make_shared<Impl::Place::Floats>();
+                std::ifstream mask(absolute(f[9]));
+                if (!mask) return Failure(error, "Cannot read a floating place's mask file");
+                bool sea = false;
+                for (std::string row; std::getline(mask, row);) {
+                    row = Trim(row);
+                    if (row.empty() || row[0] == '#') continue;
+                    if (row.compare(0, 7, "doodad;") == 0) { // doodad;uid;model;x;y;z;rx;ry;rz;scale;radius
+                        std::vector<std::string> v;
+                        for (size_t at = 7;;) {
+                            const auto next = row.find(';', at);
+                            v.push_back(Trim(row.substr(at, next == std::string::npos ? next : next - at)));
+                            if (next == std::string::npos) break;
+                            at = next + 1;
+                        }
+                        ExtraDoodad d;
+                        float n[8] = {};
+                        bool ok = v.size() == 10 && Number(v[0], d.uid) && !v[1].empty() && v[1].find("..") == std::string::npos;
+                        for (int k = 0; ok && k < 8; ++k) {
+                            char* end = nullptr;
+                            n[k] = std::strtof(v[2 + k].c_str(), &end);
+                            ok = end != v[2 + k].c_str() && !*end;
+                        }
+                        if (!ok) return Failure(error, "Float mask doodad rows must be doodad;uid;model;x;y;z;rx;ry;rz;scale;radius");
+                        d.model = v[1];
+                        for (int k = 0; k < 3; ++k) { d.position[k] = n[k]; d.rotation[k] = n[3 + k]; }
+                        d.scale = n[6];
+                        d.radius = n[7] > 0 ? n[7] : 0;
+                        floats->doodads.push_back(std::move(d));
+                        continue;
+                    }
+                    if (row.compare(0, 5, "lift;") == 0) { // the whole place up (or down, negative) by this many yards
+                        char* end = nullptr;
+                        floats->lift = std::strtof(row.c_str() + 5, &end);
+                        if (end == row.c_str() + 5 || *end) return Failure(error, "Float mask lift row must be lift;<yards>");
+                        continue;
+                    }
+                    if (row.compare(0, 6, "floor;") == 0) { // sunk places: the height their outer ground goes down to
+                        char* end = nullptr;
+                        floats->floor = std::strtof(row.c_str() + 6, &end);
+                        if (end == row.c_str() + 6 || *end) return Failure(error, "Float mask floor row must be floor;<height>");
+                        continue;
+                    }
+                    if (row.compare(0, 4, "sea;") == 0) {
+                        char* end = nullptr;
+                        floats->sea = std::strtof(row.c_str() + 4, &end);
+                        if (end == row.c_str() + 4 || *end) return Failure(error, "Float mask sea row must be sea;<height>");
+                        sea = true;
+                        continue;
+                    }
+                    const auto a = row.find(';'), b = a == std::string::npos ? a : row.find(';', a + 1);
+                    uint32_t x = 0, y = 0;
+                    if (b == std::string::npos || !whole(row.substr(0, a), x) || !whole(row.substr(a + 1, b - a - 1), y)
+                        || (row.size() - b - 1 != 256 * 8 * 2 && row.size() - b - 1 != 256 * 19 * 2) || x > 63 || y > 63)
+                        return Failure(error, "Float mask rows must be x;y;<4096 hex digits> (cut) or <9728> (sink)");
+                    const bool sinkRow = row.size() - b - 1 == 256 * 19 * 2;
+                    std::vector<uint8_t> bits((row.size() - b - 1) / 2);
+                    for (size_t i = 0; i < bits.size(); ++i) {
+                        const auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+                        const int hi = hex(row[b + 1 + i * 2]), lo = hex(row[b + 2 + i * 2]);
+                        if (hi < 0 || lo < 0) return Failure(error, "Float mask rows must be x;y;<4096 hex digits>");
+                        bits[i] = uint8_t(hi << 4 | lo);
+                    }
+                    if (!(sinkRow ? floats->sink : floats->cut).emplace(std::make_pair(x, y), std::move(bits)).second)
+                        return Failure(error, "Duplicate float mask tile");
+                }
+                if (!sea) return Failure(error, "Float mask needs a sea;<height> row");
+                place.floats = std::move(floats);
+            }
+            places.push_back(place);
+        }
+    }
     if (!values["paths"].empty()) {
         if (s.kind != SourceKind::HotS) return Failure(error, "Named source paths require the HotS provider");
         std::ifstream mappings(absolute(values["paths"]));
@@ -555,6 +733,7 @@ bool CascSource::Configure(const char* configPath, std::string& error) {
     s.names = std::move(names);
     s.sourcePaths = std::move(sourcePaths);
     s.handItems = std::move(handItems);
+    s.places = std::move(places);
     if (!packedAssetReader.load() && !s.packed.Open(base, path, error)) return false;
     s.configured = true;
     if (offlineOnline)
@@ -597,10 +776,20 @@ bool CascSource::SetMainHandPreview(HandItemAppearance appearance) {
     return true;
 }
 
+bool CascSource::HostsPlaceTile(const char* name) {
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->places.empty()) return false;
+    const auto key = Normalize(name ? name : "");
+    if (key.compare(0, 11, "world/maps/") != 0) return false;
+    m_impl->ExpandPlaces(key);
+    return m_impl->tileShift.count(key) != 0;
+}
+
 bool CascSource::Handles(const char* name) {
     if (!name) return false;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     const auto key = Normalize(name);
+    if (!m_impl->places.empty() && key.compare(0, 11, "world/maps/") == 0) m_impl->ExpandPlaces(key);
     return key.compare(0, m_impl->Prefix().size(), m_impl->Prefix()) == 0 || m_impl->names.count(key) || m_impl->dependencies.count(key);
 }
 
@@ -836,6 +1025,7 @@ bool CascSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string
         for (size_t i = 0; success && i < tiles.size(); ++i) {
             const auto name = base + "_" + std::to_string(tiles[i].x) + "_" + std::to_string(tiles[i].y) + ".adt";
             s.dependencies[name] = Reference{tiles[i].root};
+            if (tiles[i].mapTexture) s.dependencies[name + ".blp"] = Reference{tiles[i].mapTexture};
             s.terrainTiles[name] = {tiles[i].obj0, tiles[i].tex0};
             // The minimap's own path for the tile (MinimapFrame falls back to it when md5translate.trs has no entry):
             // textures/minimap/<map directory>/map<x>_<yy>.blp, as 3.3.5 names minimap tiles.
@@ -851,8 +1041,14 @@ bool CascSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string
         const auto tile = s.terrainTiles.find(key);
         std::vector<uint8_t> obj0, tex0, prepared;
         success = tile != s.terrainTiles.end() ? true : Failure(error, "Open the Retail WDT before its tiles");
-        success = success && s.Fetch(Reference{tile->second[0]}, "", obj0, error)
-            && s.Fetch(Reference{tile->second[1]}, "", tex0, error);
+        if (success && !s.Fetch(Reference{tile->second[0]}, "", obj0, error)) {
+            // A tile's placements that won't fetch (Exile's Reach has two the pinned CDN build refuses) cost its
+            // trees and buildings, not the ground: an empty obj0 leaves the terrain and textures standing.
+            std::ofstream("Logs/RetailAssets.log", std::ios::app) << key << ": no placements (" << error << ")\n";
+            obj0 = {'R', 'E', 'V', 'M', 4, 0, 0, 0, 18, 0, 0, 0}; // MVER 18 and nothing else
+            error.clear();
+        }
+        success = success && s.Fetch(Reference{tile->second[1]}, "", tex0, error);
         if (success) {
             // <base>_<x>_<y>.adt: the four tiles around this one, so ground textures carry over the shared edges.
             const TileTextures* adjoining[4] = {};
@@ -874,7 +1070,20 @@ bool CascSource::Read(const char* name, std::vector<uint8_t>& bytes, std::string
                     adjoining[side] = &cached->second;
                 }
             }
-            success = PrepareAdt(bytes, obj0, tex0, prepared, error, adjoining);
+            const auto shift = s.tileShift.find(key);
+            const auto floating = s.tileFloat.find(key);
+            if (floating != s.tileFloat.end())
+                success = AddDoodads(obj0, floating->second.doodads, floating->second.x, floating->second.y, error);
+            success = success && PrepareAdt(bytes, obj0, tex0, prepared, error, adjoining,
+                shift != s.tileShift.end() ? kPlaceAreaBase : 0u);
+            if (success && shift != s.tileShift.end())
+                success = ShiftAdt(prepared, shift->second[0], shift->second[1], uint32_t(shift->second[2]), error);
+            if (success && floating != s.tileFloat.end() && floating->second.lift != 0.0f)
+                success = LiftAdt(prepared, floating->second.lift, error);
+            if (success && floating != s.tileFloat.end() && !floating->second.sink.empty())
+                success = SinkAdt(prepared, floating->second.sink, floating->second.floor, error);
+            if (success && floating != s.tileFloat.end())
+                success = FloatAdt(prepared, floating->second.cut, floating->second.sea, error);
         }
         if (success) bytes = std::move(prepared);
     } else {
@@ -983,6 +1192,12 @@ void SetPackedAssetReader(PackedAssetReader reader)
 
 CascSource& SourceForPath(const char* name) {
     const auto key = Normalize(name ? name : "");
+    // Not in the original: a Forever place (Zephras Isle) serves its host map's tiles from Forever, not Retail.
+    if (key.compare(0, 11, "world/maps/") == 0) {
+        SourceScope forever(SourceKind::Forever);
+        auto& source = Source();
+        if (source.HostsPlaceTile(key.c_str())) return source;
+    }
     SourceScope scope(key.compare(0, 5, "hots/") == 0 ? SourceKind::HotS :
         key.compare(0, 8, "forever/") == 0 ? SourceKind::Forever : SourceKind::Retail);
     return Source();

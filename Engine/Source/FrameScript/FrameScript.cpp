@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstring>
 #include <malloc.h>
+#include "Engine/Source/Base/SwapProfile.h"
 #include "Engine/Source/FrameScript/FrameScript.h"
 #include "Engine/Source/FrameScript/FrameScript_Object.h"
 #include "Engine/Source/Base/Status.h"
@@ -406,13 +407,13 @@ char* FrameScript_Sprintf(lua_State* L, int32_t index, char* buffer, uint32_t bu
 
         switch (*format++) {
             case 'c':
-                *dest++ = static_cast<char>(luaL_checknumber(L, arg));
+                *dest++ = static_cast<char>(static_cast<int64_t>(luaL_checknumber(L, arg)));
                 space--;
                 break;
 
             case 'd':
             case 'i':
-                written = SStrPrintf(dest, space, spec, static_cast<int32_t>(luaL_checknumber(L, arg)));
+                written = SStrPrintf(dest, space, spec, static_cast<int32_t>(static_cast<int64_t>(luaL_checknumber(L, arg))));
 
                 if (written > 0) {
                     lua_convertdecimal(dest);
@@ -1059,7 +1060,7 @@ void FrameScript_PackVariable(lua_State* L, const char* name, int32_t depth, cha
                 while (lua_next(L, -2)) {
                     if (lua_isnumber(L, -2)) {
                         char key[32];
-                        SStrPrintf(key, sizeof(key), "%d", static_cast<int32_t>(lua_tonumber(L, -2)));
+                        SStrPrintf(key, sizeof(key), "%d", static_cast<int32_t>(static_cast<int64_t>(lua_tonumber(L, -2))));
                         FrameScript_PackVariable(L, key, 1, buffer, bufferLen);
                     } else {
                         FrameScript_PackVariable(L, lua_tostring(L, -2), 1, buffer, bufferLen);
@@ -1461,6 +1462,7 @@ void FrameScript_Destroy() {
 // VERIFY: 8009da99 manual
 // OFFSET: 0x0081AA00
 void FrameScript_SignalEvent(uint32_t index, lua_State* L, int32_t argCount) {
+    SwapProfile::Scope profile(SwapProfile::EVENTS);
     if (!s_scriptEvents.Count()) {
         return;
     }
@@ -1526,6 +1528,7 @@ void FrameScript_Flush() {
 // VERIFY: 34c0cd89 manual
 // OFFSET: 0x0081AC90
 void vFrameScript_SignalEvent(uint32_t index, const char* format, va_list args) {
+    SwapProfile::Scope profile(SwapProfile::EVENTS);
     if (!s_scriptEvents.Count()) {
         return;
     }

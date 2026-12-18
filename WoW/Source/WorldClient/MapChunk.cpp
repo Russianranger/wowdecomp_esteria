@@ -1,4 +1,5 @@
 #include "MapChunk.h"
+#include "WoW/Source/WorldClient/TerrainVisibility.h"
 #include "WoW/Source/WorldClient/DetailDoodad.h"
 #include "WoW/Source/WorldClient/GrassDensity.h"
 #include "WoW/Source/WorldClient/LivingWind.h"
@@ -36,6 +37,7 @@
 #include "WoW/Source/WorldClient/CWorldMath.h"
 #include "WoW/Source/WorldClient/CWorldOcclusion.h"
 #include "WoW/Source/WorldClient/Map.h"
+#include "OceanFloor.h"
 #include "WoW/Source/WorldClient/MapArea.h"
 #include "WoW/Source/WorldClient/MapDoodadDef.h"
 #include "WoW/Source/WorldClient/MapObjDef.h"
@@ -86,6 +88,7 @@ void CMapChunk::GetVertexPosition(int32_t index, C3Vector* pos) {
 // VERIFY: d0968beb manual
 // OFFSET: 0x007C3370
 void CMapChunk::Purge() {
+    TerrainVisibility::Invalidate();
     // Not in the original: the chunk's data is still in place here.
     sExtensionMgr->OnTerrainChunkPurge(this);
 
@@ -331,25 +334,72 @@ int16_t CMapChunk::CreateIndices(char* buf, int32_t baseVertex) {
     return totalIndices;
 }
 
+static float TerrainCorner(CAaBox& box, const C3Vector& origin, float height, C3Vector& corner) {
+    C3Vector nearest(0.0f, 0.0f, 0.0f);
+    CWorldScene::GetNearestCornerToCamera(&box, &nearest);
+    const float distance = CWorldScene::camPlane.n.z * nearest.z + CWorldScene::camPlane.n.y * nearest.y + CWorldScene::camPlane.n.x * nearest.x + CWorldScene::camPlane.d;
+
+    int32_t index = CMapChunk::cornerVertexIndex[CMapChunk::farCornerIndex];
+    corner.z = 0.0f;
+    corner.x = CMapChunk::vertexList[index].x + origin.x;
+    corner.y = CMapChunk::vertexList[index].y + origin.y;
+    corner.z = height + origin.z;
+    return distance;
+}
+
+static void PlaceTerrainChunk(CMapChunk* mapChunk, CAaBox& box, const C3Vector& origin, float height) {
+    C3Vector corner;
+    mapChunk->m_distToCamera = TerrainCorner(box, origin, height, corner);
+    CWorldScene::AddMapChunkToRenderList(mapChunk, &corner);
+}
+
 // VERIFY: 44a339cb manual
 // OFFSET: 0x007C3E70
 void __fastcall CWorldScene::AddMapChunk(CMapChunk* mapChunk) {
-    if (CWorldScene::FrustumCull(&mapChunk->m_bbox)) {
-        return;
+    if (!CWorldScene::FrustumCull(&mapChunk->m_bbox)) {
+        const auto index = CMapChunk::cornerVertexIndex[CMapChunk::farCornerIndex];
+        PlaceTerrainChunk(mapChunk, mapChunk->m_bbox, mapChunk->m_topLeftCoords, mapChunk->m_height[index]);
     }
+}
 
-    C3Vector nearest(0.0f, 0.0f, 0.0f);
-    CWorldScene::GetNearestCornerToCamera(&mapChunk->m_bbox, &nearest);
-    float* height = mapChunk->m_height;
-    mapChunk->m_distToCamera = CWorldScene::camPlane.n.z * nearest.z + CWorldScene::camPlane.n.y * nearest.y + CWorldScene::camPlane.n.x * nearest.x + CWorldScene::camPlane.d;
-
-    int32_t index = CMapChunk::cornerVertexIndex[CMapChunk::farCornerIndex];
-    C3Vector corner;
-    corner.z = 0.0f;
-    corner.x = CMapChunk::vertexList[index].x + mapChunk->m_topLeftCoords.x;
-    corner.y = CMapChunk::vertexList[index].y + mapChunk->m_topLeftCoords.y;
-    corner.z = height[index] + mapChunk->m_topLeftCoords.z;
-    CWorldScene::AddMapChunkToRenderList(mapChunk, &corner);
+// During a turn the frustum changes every frame. Keep immutable inputs in
+// map order instead of chasing a chunk and height array for each test.
+// All distances and frustum tests still use the current view.
+void TerrainVisibility::Classify(CMapChunk* chunk, unsigned cell) {
+    struct Bounds {
+        Tag tag;
+        CAaBox terrain;
+        C3Vector origin;
+        float heights[4];
+        bool wet;
+    };
+    static Bounds grid[256 * 256];
+    static unsigned sample = 0;
+    auto& b = grid[cell];
+    bool hit = b.tag.Matches(chunk) && !failed;
+    if (hit && (++sample & 127u) == 0) {
+        ++spatialChecks;
+        bool ok = !std::memcmp(&b.terrain, &chunk->m_bbox, sizeof b.terrain) &&
+                  !std::memcmp(&b.origin, &chunk->m_topLeftCoords, sizeof b.origin) &&
+                  b.wet == !(chunk->m_liquidBounds.t.x < chunk->m_liquidBounds.b.x);
+        for (int i = 0; i < 4; ++i)
+            ok = ok && b.heights[i] == chunk->m_height[CMapChunk::cornerVertexIndex[i]];
+        if (!ok) { Verify(false); hit = false; }
+    }
+    if (!hit) {
+        ++spatialMisses;
+        b.tag = {chunk, generation};
+        b.terrain = chunk->m_bbox;
+        b.origin = chunk->m_topLeftCoords;
+        for (int i = 0; i < 4; ++i)
+            b.heights[i] = chunk->m_height[CMapChunk::cornerVertexIndex[i]];
+        b.wet = !(chunk->m_liquidBounds.t.x < chunk->m_liquidBounds.b.x);
+    } else {
+        ++spatialHits;
+    }
+    if (!CWorldScene::FrustumCull(&b.terrain))
+        PlaceTerrainChunk(chunk, b.terrain, b.origin, b.heights[CMapChunk::farCornerIndex]);
+    if (b.wet) chunk->CullAndBucketChunk();
 }
 
 // VERIFY: d44747a1 manual
@@ -656,6 +706,7 @@ void CMapChunk::CreateIndices(uint16_t* buf, CGxBatch* batch) {
 // VERIFY: 868d1564 manual
 // OFFSET: 0x007C5220
 void CMapChunk::CreateBounds() {
+    TerrainVisibility::Invalidate();
     int32_t tileX = this->m_cOffset.x;
     int32_t tileY = this->m_cOffset.y;
 
@@ -869,26 +920,47 @@ void CMapChunk::CreateLiquids(bool a3) {
     }
 }
 
-// VERIFY: 2c9fa8ff manual
-// OFFSET: 0x007C5B20
-void CMapChunk::CullAndBucketChunk() {
-    if (this->m_liquidBounds.t.x < this->m_liquidBounds.b.x || CWorldScene::FrustumCull(&this->m_liquidBounds)) {
+template<class Emit>
+static void VisitLiquids(CMapChunk* chunk, Emit emit) {
+    if (chunk->m_liquidBounds.t.x < chunk->m_liquidBounds.b.x || CWorldScene::FrustumCull(&chunk->m_liquidBounds)) {
         return;
     }
 
     int32_t index = CMapChunk::cornerVertexIndex[CMapChunk::farCornerIndex];
     float camZ = CWorldScene::s_activeWorldView.z;
-    C3Vector corner(CMapChunk::vertexList[index].x + this->m_topLeftCoords.x, CMapChunk::vertexList[index].y + this->m_topLeftCoords.y, this->m_height[index] + this->m_topLeftCoords.z);
+    C3Vector corner(CMapChunk::vertexList[index].x + chunk->m_topLeftCoords.x, CMapChunk::vertexList[index].y + chunk->m_topLeftCoords.y, chunk->m_height[index] + chunk->m_topLeftCoords.z);
 
-    for (CChunkLiquid* liquid = this->m_liquidChunkLinkList.Head(); liquid; liquid = this->m_liquidChunkLinkList.Next(liquid)) {
+    for (CChunkLiquid* liquid = chunk->m_liquidChunkLinkList.Head(); liquid; liquid = chunk->m_liquidChunkLinkList.Next(liquid)) {
         CAaBox box;
         liquid->GetAaBox(box);
 
         if (!CWorldScene::FrustumCull(&box)) {
             corner.z = (camZ <= liquid->m_height.y ? camZ : liquid->m_height.y) < liquid->m_height.x ? liquid->m_height.x : (camZ > liquid->m_height.y ? liquid->m_height.y : camZ);
-            CWorldScene::AddToDistanceBucket(liquid, corner);
+            emit(liquid, corner);
         }
     }
+}
+
+// VERIFY: 2c9fa8ff manual
+// OFFSET: 0x007C5B20
+void CMapChunk::CullAndBucketChunk() {
+    VisitLiquids(this, [](CChunkLiquid* liquid, const C3Vector& corner) {
+        CWorldScene::AddToDistanceBucket(liquid, corner);
+    });
+}
+
+void TerrainVisibility::TestGround(CMapChunk* chunk, Result& out, std::vector<LiquidOrder::Entry>& water) {
+    out.bucket = -1;
+    if (!CWorldScene::FrustumCull(&chunk->m_bbox)) {
+        C3Vector corner;
+        const int index = CMapChunk::cornerVertexIndex[CMapChunk::farCornerIndex];
+        out.distance = TerrainCorner(chunk->m_bbox, chunk->m_topLeftCoords, chunk->m_height[index], corner);
+        out.bucket = DistanceBucket(corner, false);
+    }
+    VisitLiquids(chunk, [&](CChunkLiquid* liquid, const C3Vector& corner) {
+        water.push_back({liquid, DistanceBucket(corner, true)});
+    });
+    out.end = static_cast<uint32_t>(water.size());
 }
 
 // VERIFY: 555895ad manual
@@ -1029,6 +1101,29 @@ void CMapChunk::Create(SIffChunk* headerChunk, bool a3) {
     this->m_topLeftCoords.y = 17066.666f - this->m_cOffset.x * 33.333332f;
     this->m_topLeftCoords.z = 0.0f;
     this->m_topLeftCoords.z = this->m_header->m_position.z;
+    // Modify the actual terrain before bounds, liquid occlusion, collision
+    // and GPU buffers are built. MCVT alternates 9 corners and 8 centers.
+    if (auto const* frame = OceanFloor::Find(s_mapId); frame && m_height) {
+        for (int i = 0; i < 145; ++i) {
+            int center = i % 17 >= 9;
+            int col = m_cOffset.x * 16 + 2 * (i % 17 - 9 * center) + center;
+            int row = m_cOffset.y * 16 + 2 * (i / 17) + center;
+            float old = m_topLeftCoords.z + m_height[i];
+            float floor = OceanFloor::Raised(*frame, col, row, old);
+            if (floor <= old) continue;
+            m_height[i] = floor - m_topLeftCoords.z;
+            if (!m_normals) continue;
+            // Differentiate across chunk boundaries as well as within them.
+            auto sample = [&](int x, int y) { return OceanFloor::Raised(*frame, x, y, -500.f); };
+            float nx = sample(col, row + 1) - sample(col, row - 1);
+            float ny = sample(col + 1, row) - sample(col - 1, row);
+            float nz = 25.f / 6.f;
+            float k = 127.f / sqrtf(nx * nx + ny * ny + nz * nz);
+            m_normals[i * 3] = int8_t(nx * k);
+            m_normals[i * 3 + 1] = int8_t(ny * k);
+            m_normals[i * 3 + 2] = int8_t(nz * k);
+        }
+    }
     this->m_lowQualityTexMap = this->m_header->m_lowQualityTextureMap;
     this->m_predTexture = reinterpret_cast<uint8_t*>(&this->m_header->m_predTex);
 

@@ -1,5 +1,5 @@
--- Esteria's own buttons on DragonUI's micro strip (Collections, Speedflying talents, Paths of Fate, Incarnations, Radio,
--- Neighborhood), and the Talents
+-- Esteria's own buttons on DragonUI's micro strip (Collections, Speedflying talents, Paths of Fate, Legacy, Incarnations, Radio,
+-- Neighborhood, Battlemon), and the Talents
 -- button turned into Character Advancement. Loaded from modules.xml before micromenu.lua, which captures its
 -- button list in a file-scope local, so the buttons have to exist by the time it runs (as Pets & Mounts does).
 -- micromenu.lua reads addon.EsteriaMicro to place, skin and size the strip around them.
@@ -27,6 +27,12 @@ local SPECS = {
         click = 'EsteriaPerks_MicroClick',
     },
     {
+        -- The account-wide Legacy talent trees (Addons/EsteriaLegacy defines EsteriaLegacy_MicroClick).
+        stem = 'Legacy', sheet = SHEETS .. 'esteria-legacy',
+        title = 'Legacy', text = 'Account-wide talents every character on your account earns and shares.',
+        click = 'EsteriaLegacy_MicroClick',
+    },
+    {
         stem = 'Radio', sheet = 'Interface\\AddOns\\EverlookBroadcasting\\Textures\\radio-micro.blp',
         title = 'Everlook Broadcasting Co.', text = 'Internet radio.',
         click = 'EverlookBroadcasting_MicroClick', tip = 'EverlookBroadcasting_MicroTooltip',
@@ -35,6 +41,17 @@ local SPECS = {
         stem = 'Neighborhood', sheet = SHEETS .. 'esteria-neighborhood',
         title = 'Neighborhood', text = 'Your home, your neighborhood and the way there.',
         click = 'EsteriaHousing_ToggleNeighborhood', tip = 'EsteriaHousing_MicroTooltip',
+    },
+    {
+        stem = 'Ship', sheet = SHEETS .. 'esteria-ship',
+        title = 'Ship', text = 'Manage your ship, crew and cargo.',
+        click = 'EsteriaShips_Toggle',
+    },
+    {
+        -- The Battlemon window (EsteriaWoW modules/mod-battlemon/addon/Battlemon defines Battlemon_MicroClick).
+        stem = 'Battlemon', sheet = SHEETS .. 'esteria-battlemon',
+        title = 'Battlemon', text = 'Your Pokemon, the Pokedex, the bag, the shop and battles.',
+        click = 'Battlemon_MicroClick',
     },
 }
 

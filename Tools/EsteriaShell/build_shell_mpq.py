@@ -41,16 +41,16 @@ PATCHES = {
         # the strip: Esteria's five buttons sit after Collections (Transmog lives in the Collections window, the
         # Manastorm in the Adventure Finder behind the Dungeon Finder button)
         ('MicroButtonFor("MainMenu"), (MicroButtonFor("Help")),',
-         'MicroButtonFor("Cosmetics"), MicroButtonFor("Flight"), MicroButtonFor("Fate"), MicroButtonFor("Radio"), MicroButtonFor("Neighborhood"),\n    MicroButtonFor("MainMenu"), (MicroButtonFor("Help")),', 1),
+         'MicroButtonFor("Cosmetics"), MicroButtonFor("Flight"), MicroButtonFor("Fate"), MicroButtonFor("Legacy"), MicroButtonFor("Radio"), MicroButtonFor("Neighborhood"),\n    MicroButtonFor("Ship"), MicroButtonFor("Battlemon"),\n    MicroButtonFor("MainMenu"), (MicroButtonFor("Help")),', 1),
         ('-- The strip\'s default anchor allows for an eleventh button, which Pets & Mounts now supplies.',
          'for i = #MICRO_BUTTONS, 1, -1 do\n'
          '    if MICRO_BUTTONS[i] == _G.CollectionsMicroButton then table.remove(MICRO_BUTTONS, i) end\n'
          'end\n\n'
          '-- The strip\'s default anchor allows for an eleventh button, which Pets & Mounts now supplies.', 1),
-        # five more buttons of 26 px each: the strip starts further left
-        ("-180", "-336", 3),
+        # seven more buttons of 26 px each: the strip starts further left
+        ("-180", "-414", 3),
         # one row, however many buttons the profile's saved column count allows
-        ("local columns = math.floor(tonumber(config.columns) or 12)", "local columns = math.floor(math.max(tonumber(config.columns) or 12, 16))", 1),
+        ("local columns = math.floor(tonumber(config.columns) or 12)", "local columns = math.floor(math.max(tonumber(config.columns) or 12, 19))", 1),
         # atlas rows for the new sheets
         ("-- The fifth field names the file: DragonUI's colour sheet predates the professions icon.",
          '''for _, spec in pairs(addon.EsteriaMicro or {}) do
@@ -180,6 +180,22 @@ def crystal(d, S, c):
         d.polygon([(x - r, y), (x, y - r // 3), (x + r, y), (x, y + r // 3)], fill=(255, 255, 255, 255))
 
 
+def legacy(d, S, c):
+    # a diamond holding a four-pointed star over three lineage dots: the Legacy mark (the window's root node)
+    edge = (60, 40, 10, 255)
+    cx, cy = 32 * S, 37 * S
+    r = 20 * S
+    d.polygon([(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)], outline=c + (255,), width=3 * S)
+    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+        tip = (cx + dx * 13 * S, cy + dy * 13 * S)
+        side = (-dy * 4 * S, dx * 4 * S)
+        d.polygon([tip, (cx + side[0], cy + side[1]), (cx, cy), (cx - side[0], cy - side[1])], fill=c + (255,), outline=edge)
+    d.ellipse([cx - 3 * S, cy - 3 * S, cx + 3 * S, cy + 3 * S], fill=(255, 255, 255, 255))
+    for dx in (-9, 0, 9):
+        x, y = cx + dx * S, cy + 27 * S
+        d.ellipse([x - 3 * S, y - 3 * S, x + 3 * S, y + 3 * S], fill=c + (255,), outline=edge)
+
+
 def house_at(d, cx, cy, u, c):
     # a gabled house with a door: the Neighborhood mark, about 44 u wide
     edge = (60, 40, 10, 255)
@@ -190,6 +206,27 @@ def house_at(d, cx, cy, u, c):
 
 def house(d, S, c):
     house_at(d, 32 * S, 41 * S, S, c)
+
+
+def ship(d, S, c):
+    # Pennant, mast, sails, hull and wake in the same four states as the strip.
+    for points in ([(30,14),(46,18),(30,22)], [(30,17),(33,17),(33,51),(30,51)],
+                   [(27,24),(27,48),(8,48)], [(36,24),(54,47),(36,47)],
+                   [(7,52),(57,52),(48,62),(16,62)]):
+        d.polygon([(x*S,y*S) for x,y in points], fill=c)
+    d.line([(x*S,y*S) for x,y in [(12,68),(22,65),(32,68),(42,65),(52,68)]], fill=c, width=2*S)
+
+
+def pokeball(d, S, c):
+    # a Poke Ball: the Battlemon mark (top half in the state tint, a dark band, a white button)
+    edge = (60, 40, 10, 255)
+    cx, cy, r = 32 * S, 41 * S, 21 * S
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(245, 242, 232, 255), outline=edge, width=2 * S)
+    d.pieslice([cx - r, cy - r, cx + r, cy + r], 180, 360, fill=c + (255,), outline=edge, width=2 * S)
+    d.rectangle([cx - r, cy - 2.5 * S, cx + r, cy + 2.5 * S], fill=edge)
+    d.ellipse([cx - 8 * S, cy - 8 * S, cx + 8 * S, cy + 8 * S], fill=edge)
+    d.ellipse([cx - 5 * S, cy - 5 * S, cx + 5 * S, cy + 5 * S], fill=(255, 255, 255, 255))
+    d.ellipse([cx - 13 * S, cy - 15 * S, cx - 7 * S, cy - 9 * S], fill=(255, 255, 255, 170))
 
 
 def stock_micro(tint, dx=0, mark=None):
@@ -261,12 +298,15 @@ def main():
     entries = patched_dragonui(args.client)
     entries[DUI + "modules" + B + "esteria_microbuttons.lua"] = (REPO / "Addons" / "EsteriaShell" / "esteria_microbuttons.lua").read_bytes()
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-transmog.tga"] = tga(sheet(tunic))
+    entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-ship.tga"] = tga(sheet(ship))
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-flight.tga"] = tga(sheet(wing))
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-speed.tga"] = tga(sheet(speed))
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-fate.tga"] = tga(sheet(compass))
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-neighborhood.tga"] = tga(sheet(house))
+    entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-legacy.tga"] = tga(sheet(legacy))
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-incarnation.tga"] = tga(sheet(paw))
     entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-manastorm.tga"] = tga(sheet(crystal))
+    entries[DUI + "Textures" + B + "Micromenu" + B + "esteria-battlemon.tga"] = tga(sheet(pokeball))
     # the stock micro bar's Incarnations button (Addons/EsteriaIncarnations), for when DragonUI is off
     for state, tint, dx in (("Up", (235, 200, 110), 0), ("Down", (190, 150, 70), 1), ("Disabled", (120, 120, 120), 0)):
         entries["Interface" + B + "Esteria" + B + "IncarnationMicro-" + state + ".tga"] = tga(stock_micro(tint, dx, paw_at))
@@ -291,6 +331,11 @@ def main():
     entries.update(tree(REPO / "Addons" / "EsteriaToolChest", "Interface" + B + "AddOns" + B + "EsteriaToolChest" + B))
     # The Manastorm window (Extensions/Manastorm; its data comes from Tools/ManastormPort/manastorm_client.py)
     entries.update(tree(REPO / "Addons" / "EsteriaManastorm", "Interface" + B + "AddOns" + B + "EsteriaManastorm" + B))
+    # The Legacy talent trees (EsteriaWoW mod-esteria-legacy), opened by the Legacy micro button or /legacy
+    entries.update(tree(REPO / "Addons" / "EsteriaLegacy", "Interface" + B + "AddOns" + B + "EsteriaLegacy" + B))
+    entries.pop("Interface" + B + "AddOns" + B + "EsteriaLegacy" + B + "test_legacy.py", None)
+    entries["Interface" + B + "AddOns" + B + "EsteriaLegacy" + B + "esteria_style.lua"] = (
+        REPO / "Tools" / "RetailAssets" / "glue" / "esteria_style.lua").read_bytes()
     # The Adventure Finder (Dungeon Finder + Manastorm tabs), opened by the Dungeon Finder micro button
     entries.update(tree(REPO / "Addons" / "EsteriaFinder", "Interface" + B + "AddOns" + B + "EsteriaFinder" + B))
     entries["Interface" + B + "AddOns" + B + "EsteriaFinder" + B + "esteria_style.lua"] = (

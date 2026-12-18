@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include "Engine/Source/Base/SwapProfile.h"
 #include "Engine/Source/Services/AsyncFile.h"
 #include "Engine/Source/Platform/LoadWatch.h"
 #include "Engine/Source/Base/Prop.h"
@@ -146,6 +147,13 @@ int32_t AsyncFileReadPollHandler(const void* data, void* param) {
 
         object->m_isProcessed = 1;
         g_queueLock.Leave();
+        char name[160] = "";
+
+        if (SwapProfile::on && object->m_file) {
+            SFile::GetActualFileName(object->m_file, name, sizeof(name));
+        }
+
+        SwapProfile::Scope profile(SwapProfile::ASYNC, name);
         reinterpret_cast<void (*)(void*)>(object->m_userPostloadCallback)(object->m_userArg);
         s_progressCount--;
         Esteria::LoadWatch::Tick();  // Not in the original: a finished read is progress for the stall watch.

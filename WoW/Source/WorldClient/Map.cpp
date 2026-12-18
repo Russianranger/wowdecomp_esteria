@@ -1,3 +1,7 @@
+#include "WoW/Source/Object/ObjectClient/Unit_C.h"
+#include <chrono>
+#include "Engine/Source/Base/TurnCosts.h"
+#include <cstdio>
 #include <vector>
 #include "WoW/Source/WorldClient/HD/HdTerrain.h"
 #include "Map.h"
@@ -20,6 +24,7 @@
 #include "Engine/Source/Gx/CGxPool.h"
 #include "Engine/Source/Gx/CGxTexFlags.h"
 #include "Engine/Source/Gx/CGxVertexPC.h"
+#include "Engine/Source/Gx/CGxVertexPCT.h"
 #include "Engine/Source/Gxu/GxuLight.h"
 #include "Engine/Source/Model2/M2Light.h"
 #include "Engine/Source/Model2/M2Model.h"
@@ -66,12 +71,15 @@
 #include "WoW/Source/WorldClient/MapArea.h"
 #include "WoW/Source/WorldClient/MapBaseObj.h"
 #include "WoW/Source/WorldClient/MapChunk.h"
+#include "WoW/Source/WorldClient/TerrainVisibility.h"
 #include "WoW/Source/WorldClient/MapChunkLiquid.h"
 #include "WoW/Source/WorldClient/MapDoodadDef.h"
 #include "WoW/Source/WorldClient/MapEntity.h"
 #include "WoW/Source/WorldClient/MapLight.h"
 #include "WoW/Source/WorldClient/MapLoad.h"
 #include "WoW/Source/WorldClient/MapLowDetail.h"
+#include "WoW/Source/WorldClient/TerrainStreamRadius.h"
+#include <chrono>
 #include "WoW/Source/WorldClient/MapObj.h"
 #include "WoW/Source/WorldClient/MapObjDef.h"
 #include "WoW/Source/WorldClient/MapObjGroup.h"
@@ -329,6 +337,54 @@ int32_t CMap::bPreload = 1;
 
 // STATIC: 0x00CE0494
 int32_t CMap::s_isStreamingMode;
+
+bool CMap::s_softSwap;
+
+bool CMap::s_profileLoad;
+
+bool CMap::s_softSwapNoWait;
+
+bool CMap::s_softSwapAdopt;
+
+bool CMap::s_softSwapKeepAll = true;
+
+uint8_t CMap::s_softSwapKeep[4096];
+
+uint32_t CMap::s_softSwapKept;
+
+uint32_t CMap::s_softSwapPurged;
+
+int32_t CMap::s_unionSibling = -1;
+
+int32_t CMap::s_unionContinent = -1;
+
+char CMap::s_unionDir[2][64];
+
+uint8_t CMap::s_unionSea[4096];
+
+uint32_t CMap::s_noBlockUntil;
+
+char CMap::s_loadProfile[768];
+
+void CMap::ProfileMark(const char* step) {
+    static std::chrono::steady_clock::time_point last;
+
+    if (!CMap::s_profileLoad) {
+        return;
+    }
+
+    auto now = std::chrono::steady_clock::now();
+
+    if (!step) {
+        CMap::s_loadProfile[0] = '\0';
+    } else {
+        size_t used = strlen(CMap::s_loadProfile);
+        SStrPrintf(&CMap::s_loadProfile[used], sizeof(CMap::s_loadProfile) - used, " %s=%.0f", step,
+            std::chrono::duration<double, std::milli>(now - last).count());
+    }
+
+    last = now;
+}
 
 // STATIC: 0x00CE049C
 bool CMap::s_enableTriangleStrips;
@@ -779,7 +835,10 @@ void CMap::Initialize() {
 
     CMap::lowDetailIndexPool = g_theGxDevicePtr->PoolCreate(GxPoolTarget_Index, GxPoolUsage_Dynamic, 0x1800, static_cast<EGxPoolHintBits>(0), "CMap::lowDetailIndexPool");
     CMap::lowDetailIndexBuf = g_theGxDevicePtr->BufCreate(CMap::lowDetailIndexPool, sizeof(uint16_t), 0xC00, 0);
-    CMap::s_vbbList.Initialize(GxPoolTarget_Vertex, GxPoolUsage_Dynamic, 16, 0x221, 24);
+    // Extended Vulkan views draw over 130 horizon tiles. Keep room for
+    // camera movement before the ten-frame eviction guard expires.
+    const unsigned horizonBlocks = g_theGxDevicePtr->DeviceApi() == GxApi_Vulkan ? 256 : 24;
+    CMap::s_vbbList.Initialize(GxPoolTarget_Vertex, GxPoolUsage_Dynamic, sizeof(CGxVertexPCT), 545, horizonBlocks);
 
     CMap::lightHeap = new (__FILE__, __LINE__) uint32_t(ObjectAllocAddHeap(sizeof(CMapLight), 128, "WLIGHT", true));
     CMap::cacheLightHeap = new (__FILE__, __LINE__) uint32_t(ObjectAllocAddHeap(sizeof(CMapCacheLight), 256, "WCACHELIGHT", true));
@@ -1943,21 +2002,17 @@ void CMap::ProcessDetailDoodadUpdateList() {
 // VERIFY: 21d0bf10 auto
 // OFFSET: 0x007B5500
 void CMap::ProcessRenderChunkUpdateList() {
-    CMapRenderChunk* renderChunk = CMap::s_mapRenderChunkUpdateList.Head();
-
-    while (renderChunk) {
-        renderChunk->m_lastUpdateTime = FrameTime::s_tickTimeSec + renderChunk->m_lastUpdateTime;
-        CMapRenderChunk* next = CMap::s_mapRenderChunkUpdateList.Next(renderChunk);
-
-        if (renderChunk->m_lastUpdateTime > 2.0f) {
-            renderChunk->FreeBuf();
-        }
-
-        if (!renderChunk->m_chunkBuf) {
-            renderChunk->m_renderChunkLink.Unlink();
-        }
-
-        renderChunk = next;
+    // Give a turn back to a recently seen view time to reuse its geometry.
+    // The fixed buffer pool still bounds residency. Under pressure, age normally.
+    const float keepSeconds = World::s_farClip >= 3500.f && g_theGxDevicePtr->DeviceApi() == GxApi_Vulkan &&
+        CMapRenderChunk::s_chunkBufBlockFreeList.Head() ? 30.f : 2.f;
+    if (FrameTime::s_tickTimeSec > 0.f)
+        TerrainVisibility::resourceClock += FrameTime::s_tickTimeSec;
+    while (auto* renderChunk = CMap::s_mapRenderChunkUpdateList.Head()) {
+        if (renderChunk->m_chunkBuf &&
+            !TerrainVisibility::Expired(renderChunk->m_lastUpdateTime, keepSeconds)) break;
+        renderChunk->FreeBuf();
+        renderChunk->m_renderChunkLink.Unlink();
     }
 }
 
@@ -2010,6 +2065,10 @@ void CMap::PrepareMapDoodadDefs() {
 // VERIFY: d6c4755a manual
 // OFFSET: 0x007B5950
 void CMap::PreUpdateAreas(bool addToScene) {
+    const auto horizonOnly = [](int x, int y) {
+        return g_terrainDetailWindow.UseHorizon(x, y, CMap::s_lowDetail.m_areas[64 * y + x] != nullptr);
+    };
+    g_horizonOnlyTiles = 0;
     int32_t maxY = CWorld::gbChunkRect.maxY >> 4;
     int32_t minX = CWorld::gbChunkRect.minX >> 4;
     int32_t minY = CWorld::gbChunkRect.minY >> 4;
@@ -2021,26 +2080,54 @@ void CMap::PreUpdateAreas(bool addToScene) {
     std::vector<CMapAreaEntry> entryStorage(64 * 64);
     CMapAreaEntry* entries = entryStorage.data();
 
+    TerrainVisibility::Begin(addToScene && !CMap::bPreload && !CMap::s_isStreamingMode &&
+        World::s_farClip >= 3500.f && g_theGxDevicePtr->DeviceApi() == GxApi_Vulkan);
     CMap::ClearChunkSortList();
     CMap::ProcessChunkLiquidUpdateList();
     CMap::ProcessRenderChunkUpdateList();
     CMap::ProcessDetailDoodadUpdateList();
 
     int32_t waitForLoad = !(CMap::s_isStreamingMode || CMap::bPreload);
+
+    // Spike: for a few seconds after a soft swap, let in-view tiles finish asynchronously instead of blocking.
+    if (CMap::s_noBlockUntil && OsGetAsyncTimeMs() < CMap::s_noBlockUntil) {
+        waitForLoad = 0;
+    }
+
     CMapBaseObjLink* link = CMap::s_unk_ADFBEC.Head();
+    // Not in the original: at most a few out-of-range areas are purged per update (~1-3 ms each), so a seamless
+    // frame change that keeps the old frame's areas frees them over several frames instead of in one.
+    int32_t purged = 0;
+    const bool allowAhead = !CMap::bPreload && !CMap::s_isStreamingMode &&
+        CMap::s_unionSibling < 0 && !CMap::s_softSwap && waitForLoad &&
+        g_theGxDevicePtr->DeviceApi() == GxApi_Vulkan;
+    constexpr unsigned maxParked = 12;
+    unsigned parked = 0;
+    bool pending = false;
+    int aheadIndex = -1;
+    float nearest = 1.e30f;
 
     while (link) {
         CMapArea* area = static_cast<CMapArea*>(link->m_owner);
         CMapBaseObjLink* next = CMap::s_unk_ADFBEC.Next(link);
 
-        if (area->m_index.x >= minX && area->m_index.x <= maxX && area->m_index.y >= minY && area->m_index.y <= maxY) {
+        if (area->m_index.x >= minX && area->m_index.x <= maxX && area->m_index.y >= minY && area->m_index.y <= maxY &&
+            !horizonOnly(area->m_index.x, area->m_index.y)) {
             C2Vector pos(World::s_currentWorldPos.x, World::s_currentWorldPos.y);
             entries[entryCount].m_dist = NTempest::DistanceSquared(area->m_bounds, pos);
             entries[entryCount].m_area = area;
             entryCount++;
-        } else if (!area->m_asyncObject || !area->m_asyncObject->m_isCurrent) {
+        } else if (allowAhead && parked < maxParked && !area->m_chunkLinkList.Head() &&
+                   area->m_index.x >= minX && area->m_index.x <= maxX &&
+                   area->m_index.y >= minY && area->m_index.y <= maxY &&
+                   g_terrainDetailWindow.Border(area->m_index.x, area->m_index.y, g_terrainAheadWindow)) {
+            ++parked;
+            pending |= area->m_asyncObject != nullptr;
+        } else if (purged < 3 && (!area->m_asyncObject || !area->m_asyncObject->m_isCurrent)) {
             CMap::FreeBaseObjLink(link);
+            TurnCosts::Scope timer(TurnCosts::TilePurge);
             CMap::PurgeArea(area);
+            purged++;
         }
 
         link = next;
@@ -2050,7 +2137,19 @@ void CMap::PreUpdateAreas(bool addToScene) {
         for (int32_t x = minX < 0 ? 0 : minX; x <= maxX && x < 64; x++) {
             int32_t index = 64 * y + x;
 
-            if ((CMap::m_areaInfo[index].m_flags & 1) && !CMap::m_areaTable[index]) {
+            if (!(CMap::m_areaInfo[index].m_flags & 1)) continue;
+            if (horizonOnly(x, y)) {
+                ++g_horizonOnlyTiles;
+                if (allowAhead && g_previousWorldRestored && !pending && parked < maxParked &&
+                    !CMap::m_areaTable[index] && g_terrainDetailWindow.Border(x, y, g_terrainAheadWindow)) {
+                    const float dx = (17066.666f - World::s_currentWorldPos.y) * .03f - (16*x + 8);
+                    const float dy = (17066.666f - World::s_currentWorldPos.x) * .03f - (16*y + 8);
+                    const float dist = dx*dx + dy*dy;
+                    if (dist < nearest) { nearest = dist; aheadIndex = index; }
+                }
+                continue;
+            }
+            if (!CMap::m_areaTable[index]) {
                 CMapArea* area = CMap::PrepareArea(x, y);
                 C2Vector pos(World::s_currentWorldPos.x, World::s_currentWorldPos.y);
                 entries[entryCount].m_area = area;
@@ -2059,6 +2158,9 @@ void CMap::PreUpdateAreas(bool addToScene) {
             }
         }
     }
+
+    extern uint32_t g_perfAreasInRange; // World.cpp WorldPerfTick
+    g_perfAreasInRange = static_cast<uint32_t>(entryCount);
 
     if (entryCount) {
         qsort(entries, entryCount, sizeof(CMapAreaEntry), CompareAreaEntries);
@@ -2072,6 +2174,7 @@ void CMap::PreUpdateAreas(bool addToScene) {
         CMapArea* area = entries[i].m_area;
 
         if (!area->m_fileBuffer) {
+            TurnCosts::Scope timer(TurnCosts::TileLoad);
             CMap::LoadArea(area);
         }
 
@@ -2085,6 +2188,7 @@ void CMap::PreUpdateAreas(bool addToScene) {
         rect.maxY = 16 * area->m_index.y + 15;
 
         if (rect.minX <= CWorld::chunkRect.maxX && rect.minY <= CWorld::chunkRect.maxY && rect.maxX >= CWorld::chunkRect.minX && rect.maxY >= CWorld::chunkRect.minY && waitForLoad && area->m_asyncObject) {
+            TurnCosts::Scope timer(TurnCosts::TileWait);
             AsyncFileReadWait(area->m_asyncObject);
         }
 
@@ -2101,6 +2205,7 @@ void CMap::PreUpdateAreas(bool addToScene) {
         }
     }
 
+    TerrainVisibility::FinishGround();
     if (CMap::s_isStreamingMode) {
         AsyncFile::EnterQueueLock();
 
@@ -2113,6 +2218,28 @@ void CMap::PreUpdateAreas(bool addToScene) {
         }
 
         AsyncFile::LeaveQueueLock();
+    }
+
+    // Never use SafeOpen for speculation: failure must not be fatal.
+    // Leave visible loads, collisions and the normal wait policy untouched.
+    if (aheadIndex >= 0 && addToScene && !purged) {
+        using Clock = std::chrono::steady_clock;
+        static Clock::time_point nextAttempt;
+        const auto now = Clock::now();
+        if (now >= nextAttempt) {
+            int x = aheadIndex % 64, y = aheadIndex / 64;
+            char name[256];
+            SStrPrintf(name, sizeof name, "%s\\%s_%d_%d.adt", CMap::mapPath, CMap::mapName, x, y);
+            SFileImpl* file = nullptr;
+            if (SFileOpenFile(name, &file) && file) {
+                auto* area = CMap::PrepareArea(x, y);
+                area->LoadOpened(file);
+                ++g_tilePrefetches;
+            }
+            const auto done = Clock::now();
+            g_tilePrefetchMs += std::chrono::duration<double, std::milli>(done - now).count();
+            nextAttempt = done + std::chrono::milliseconds(file ? 150 : 5000);
+        }
     }
 
     if (addToScene) {
@@ -2318,28 +2445,51 @@ void CMap::PrepareMapObjDefs(bool addToScene) {
 // OFFSET: 0x007B6B00
 void CMap::PrepareUpdate(bool addToScene) {
     if (CWorld::status.m_chunksChanged) {
+        TurnCosts::Scope timer(TurnCosts::Purge);
         CMap::PurgeMaps();
     }
 
     CMap::bspRecurseCount = 0;
     CMap::mapGetFacetsCount = 0;
     CMap::oldSelectLightParm = 0;
-    CMapChunkLiquidBuf::Update(FrameTime::s_tickTimeSec);
-    CMapObj::PrepareUpdate();
-    CMapRenderChunk::PurgeChunkBufBlocks();
-    CMap::PreUpdateAreas(addToScene);
-    CMap::PrepareMapObjDefs(addToScene);
-    CMap::PrepareMapDoodadDefs();
-    CMap::PrepareEntitys(addToScene);
+    {
+        TurnCosts::Scope timer(TurnCosts::MapObjects);
+        CMapChunkLiquidBuf::Update(FrameTime::s_tickTimeSec);
+        CMapObj::PrepareUpdate();
+        CMapRenderChunk::PurgeChunkBufBlocks();
+    }
+    {
+        TurnCosts::Scope timer(TurnCosts::Areas);
+        CMap::PreUpdateAreas(addToScene);
+    }
+    {
+        TurnCosts::Scope timer(TurnCosts::Definitions);
+        CMap::PrepareMapObjDefs(addToScene);
+    }
+    {
+        TurnCosts::Scope timer(TurnCosts::Props);
+        CMap::PrepareMapDoodadDefs();
+    }
+    {
+        TurnCosts::Scope timer(TurnCosts::Entities);
+        CMap::PrepareEntitys(addToScene);
+    }
 
     if (!CMap::bPreload) {
+        return;
+    }
+
+    CMap::ProfileMark("prep.base");
+
+    // Spike: "softswap <map> nowait" streams everything in over later frames, like normal travel.
+    if (CMap::s_softSwapNoWait) {
         return;
     }
 
     // Esteria character swap: under the swap's cover only the terrain in view and what stands on the character's
     // chunk are waited for (the streaming path's chunk loops below), so the floor is there when the character is;
     // everything further out streams in while the camera comes down.
-    const bool swap = !CMap::s_isStreamingMode && LoadingScreenIsSwapCover();
+    const bool swap = !CMap::s_isStreamingMode && (LoadingScreenIsSwapCover() || CMap::s_softSwap);
 
     if (!CMap::s_isStreamingMode && !swap) {
         AsyncFileReadWaitAll();
@@ -2385,6 +2535,7 @@ void CMap::PrepareUpdate(bool addToScene) {
 
     if (swap) {
         AsyncFileReadWaitAll();
+        CMap::ProfileMark("prep.waitall");
     } else if (area && area->m_asyncObject) {
         char fileName[260];
         SFile::GetActualFileName(area->m_asyncObject->m_file, fileName, sizeof(fileName));
@@ -2415,6 +2566,7 @@ void CMap::PrepareUpdate(bool addToScene) {
     CMapObj::PrepareUpdate();
     CMap::PrepareMapDoodadDefs();
     AsyncFileReadPollHandler(nullptr, nullptr);
+    CMap::ProfileMark("prep.pass1");
 
     CMapChunk* chunk = CMap::GetChunkAtPosition(reinterpret_cast<const C2Vector*>(&World::s_currentWorldPos));
     float progress = 0.0f;
@@ -2438,6 +2590,7 @@ void CMap::PrepareUpdate(bool addToScene) {
         } while (remaining);
     }
 
+    CMap::ProfileMark("prep.doodadwait");
     CMap::PreUpdateAreas(addToScene);
     CMap::PrepareMapObjDefs(addToScene);
     CMapObj::PrepareUpdate();
@@ -2464,6 +2617,8 @@ void CMap::PrepareUpdate(bool addToScene) {
             }
         } while (remaining);
     }
+
+    CMap::ProfileMark("prep.wmowait");
 
     CMap::PreUpdateAreas(addToScene);
     CMap::PrepareMapObjDefs(addToScene);
@@ -3035,6 +3190,121 @@ void CMap::LoadWdt() {
     SFileCloseFile(file);
 }
 
+// Not in the original: the MPHD flags and MAIN has-tile flags of World\Maps\<dir>\<dir>.wdt.
+static bool ReadWdtTiles(const char* dir, uint8_t* tiles, uint32_t* headerFlags) {
+    char name[256];
+    SStrPrintf(name, sizeof(name), "World\\Maps\\%s\\%s.wdt", dir, dir);
+    SFileImpl* file = nullptr;
+
+    if (!SFileOpenFile(name, &file) || !file) {
+        return false;
+    }
+
+    std::vector<uint8_t> data(SFileGetFileSize(file, nullptr));
+    uint32_t read = 0;
+    bool ok = !data.empty() && SFileReadFile(file, data.data(), static_cast<uint32_t>(data.size()), &read, nullptr, 0);
+    SFileCloseFile(file);
+    bool header = false;
+    bool main = false;
+
+    for (size_t at = 0; ok && at + 8 <= read;) {
+        uint32_t tag;
+        uint32_t size;
+        memcpy(&tag, &data[at], 4);
+        memcpy(&size, &data[at + 4], 4);
+
+        if (tag == 0x4D504844 && at + 12 <= read) { // 'MPHD'
+            memcpy(headerFlags, &data[at + 8], 4);
+            header = true;
+        } else if (tag == 0x4D41494E && at + 8 + 4096 * 8 <= read) { // 'MAIN'
+            for (int32_t i = 0; i < 4096; i++) {
+                tiles[i] = data[at + 8 + i * 8] & 1;
+            }
+
+            main = true;
+        }
+
+        at += 8 + size;
+    }
+
+    return header && main;
+}
+
+// Not in the original: whether World\Maps\<sea>\<sea>.seamless names `continent` as its parent.
+static bool SeaOf(const char* sea, const char* continent) {
+    char name[256];
+    SStrPrintf(name, sizeof(name), "World\\Maps\\%s\\%s.seamless", sea, sea);
+    SFileImpl* file = nullptr;
+
+    if (!SFileOpenFile(name, &file) || !file) {
+        return false;
+    }
+
+    char text[128] = {};
+    uint32_t read = 0;
+    SFileReadFile(file, text, sizeof(text) - 1, &read, nullptr, 0);
+    SFileCloseFile(file);
+    text[read < sizeof(text) ? read : sizeof(text) - 1] = '\0';
+    char parent[64] = {};
+    return std::sscanf(text, "parent %63s", parent) == 1 && SStrCmpI(parent, continent, STORM_MAX_STR) == 0;
+}
+
+// Not in the original: EsteriaWoW frame union (see CMap::s_unionSibling). Runs right after LoadWdt.
+void CMap::LoadUnion() {
+    CMap::s_unionSibling = -1;
+    int32_t sibling = SeamlessOceanSibling(s_mapId);
+    MapRec* rec = sibling >= 0 ? g_mapDB.GetRecord(sibling) : nullptr;
+
+    if (!rec) {
+        return;
+    }
+
+    bool ownIsSea;
+
+    if (SeaOf(CMap::mapName, rec->m_directory)) {
+        ownIsSea = true;
+    } else if (SeaOf(rec->m_directory, CMap::mapName)) {
+        ownIsSea = false;
+    } else {
+        return;
+    }
+
+    static uint8_t s_other[4096];
+    uint32_t otherFlags = 0;
+
+    // Tiles are parsed with this map's header (alpha format, vertex colors): the sibling must match.
+    if (!ReadWdtTiles(rec->m_directory, s_other, &otherFlags) || otherFlags != CMap::header.m_flags) {
+        return;
+    }
+
+    SStrCopy(CMap::s_unionDir[ownIsSea ? 1 : 0], CMap::mapName, sizeof(CMap::s_unionDir[0]));
+    SStrCopy(CMap::s_unionDir[ownIsSea ? 0 : 1], rec->m_directory, sizeof(CMap::s_unionDir[0]));
+
+    for (int32_t i = 0; i < 4096; i++) {
+        CMap::s_unionSea[i] = ownIsSea ? (CMap::m_areaInfo[i].m_flags & 1) : s_other[i];
+        CMap::m_areaInfo[i].m_flags |= s_other[i];
+    }
+
+    CMap::s_unionSibling = sibling;
+    CMap::s_unionContinent = ownIsSea ? sibling : s_mapId;
+}
+
+// Not in the original: a same-frame seamless handoff inside the union. The loaded terrain already is the
+// destination's (same tile table and lighting), so only the map identity changes. False: no union with zoneID.
+bool CMap::SeamlessRetarget(const char* mapName, int32_t zoneID) {
+    if (!CMap::bActive || CMap::s_unionSibling != zoneID) {
+        return false;
+    }
+
+    CMap::s_unionSibling = s_mapId;
+    s_mapId = zoneID;
+    uint32_t length = SStrCopy(CMap::mapPath, "World\\Maps\\", STORM_MAX_STR);
+    SStrCopy(&CMap::mapPath[length], mapName, STORM_MAX_STR);
+    SStrCopy(CMap::mapName, mapName, STORM_MAX_STR);
+    SStrPrintf(CMap::wdtFilename, sizeof(CMap::wdtFilename), "%s\\%s.wdt", CMap::mapPath, CMap::mapName);
+    return true;
+}
+
 // VERIFY: 99e76495 manual
 // OFFSET: 0x007BFCE0
 void CMap::Load(const char* mapName, int32_t zoneID) {
@@ -3045,13 +3315,21 @@ void CMap::Load(const char* mapName, int32_t zoneID) {
     SStrCopy(CMap::mapName, mapName, STORM_MAX_STR);
     SStrPrintf(CMap::wdtFilename, sizeof(CMap::wdtFilename), "%s\\%s.wdt", CMap::mapPath, CMap::mapName);
 
-    CMap::s_mapLight = CMap::CreateLight(1, 0);
-    CMap::s_mapLight->m_light.SetLightType(M2LIGHT_DIRECT);
-    CMap::EnableLight(CMap::s_mapLight);
+    if (!CMap::s_softSwapAdopt) {
+        CMap::s_mapLight = CMap::CreateLight(1, 0);
+        CMap::s_mapLight->m_light.SetLightType(M2LIGHT_DIRECT);
+        CMap::EnableLight(CMap::s_mapLight);
+    }
+
     CMap::UpdateLight(CMap::s_mapLight);
-    CMap::PurgeMaps();
-    CMapObj::ClearCache(1);
-    CMap::ClearAllFootprints();
+
+    if (!CMap::s_softSwapAdopt) {
+        CMap::PurgeMaps();
+        CMapObj::ClearCache(1);
+        CMap::ClearAllFootprints();
+    }
+
+    CMap::ProfileMark("light+purge");
 
     s_mapId = zoneID;
     CMap::bActive = 1;
@@ -3061,17 +3339,28 @@ void CMap::Load(const char* mapName, int32_t zoneID) {
     int32_t streaming = SFile::IsStreamingMode();
     CMap::s_isStreamingMode = SFile::IsTrial() | streaming;
     // A character swap does not wait for the rest of the map either (PrepareUpdate)
-    bool wait = CMap::s_isStreamingMode == 0 && !LoadingScreenIsSwapCover();
+    bool wait = CMap::s_isStreamingMode == 0 && !LoadingScreenIsSwapCover() && !CMap::s_softSwap;
 
     CMap::s_lowDetail.Load(CMap::mapPath, CMap::mapName);
+    CMap::ProfileMark("wdl");
     CMap::LoadWdt();
-    CMap::LoadTex();
-    DayNight::LoadMap(zoneID);
+    CMap::LoadUnion();
+    CMap::ProfileMark("wdt");
+
+    if (!CMap::s_softSwapAdopt) {
+        CMap::LoadTex();
+    }
+
+    CMap::ProfileMark("tex");
+    DayNight::LoadMap(CMap::s_unionSibling >= 0 ? CMap::s_unionContinent : zoneID);
+    CMap::ProfileMark("daynight");
     CMap::PrepareUpdate(false);
 
     if (wait) {
         AsyncFileReadWaitAll();
     }
+
+    CMap::ProfileMark("load.tail");
 
     if (World::s_loadProgressCallback) {
         World::s_loadProgressCallback(1.0f, World::s_loadProgressParam);
@@ -4192,7 +4481,16 @@ CTexture* CMap::LoadTexture(const char* fileName) {
 // OFFSET: 0x007D9A20
 void CMap::LoadArea(CMapArea* area) {
     char fileName[256];
-    SStrPrintf(fileName, sizeof(fileName), "%s\\%s_%d_%d.adt", CMap::mapPath, CMap::mapName, area->m_index.x, area->m_index.y);
+
+    if (CMap::s_unionSibling >= 0) {
+        // Not in the original: frame union, the tile comes from whichever directory owns it.
+        const char* dir = CMap::s_unionDir[CMap::s_unionSea[64 * area->m_index.y + area->m_index.x]];
+        SStrPrintf(fileName, sizeof(fileName), "World\\Maps\\%s\\%s_%d_%d.adt", dir, dir, area->m_index.x,
+            area->m_index.y);
+    } else {
+        SStrPrintf(fileName, sizeof(fileName), "%s\\%s_%d_%d.adt", CMap::mapPath, CMap::mapName, area->m_index.x, area->m_index.y);
+    }
+
     area->Load(fileName);
 }
 
@@ -4609,6 +4907,9 @@ bool CMap::GetMapObjFacets(CAaBox* queryBox, CAaBox* box, World::FacetData* face
     }
 
     for (CMapObjDef* def = CMap::mapObjDefHash.m_fulllist.Head(); def; def = CMap::mapObjDefHash.m_fulllist.Next(def)) {
+        // Moving ship WMOs use the vehicle GUID. Do not block their own active mover.
+        if (def->m_objectGuid.m_guid && def->m_objectGuid == CGUnit_C::s_activeMover)
+            continue;
         if (def->m_flags & 0x100) {
             continue;
         }
@@ -4765,6 +5066,9 @@ bool CMap::CreateFlightBoundsFacets(int32_t areaX, int32_t areaY, CAaBox* box, W
     return true;
 }
 
+// Not in the original binary (Esteria): see Map.h.
+void (*CMap::s_extraFacets)(const CAaBox& box, World::FacetData* facets) = nullptr;
+
 // VERIFY: f40f6721 manual
 // OFFSET: 0x007A5F20
 bool CMap::GetFacets(CAaBox* a1, CAaBox* a2, World::FacetData* a3, uint32_t a4, uint32_t* a5) {
@@ -4774,6 +5078,10 @@ bool CMap::GetFacets(CAaBox* a1, CAaBox* a2, World::FacetData* a3, uint32_t a4, 
 
     if (!CMap::GetMapObjFacets(a1, a2, a3, a4, a5)) {
         return false;
+    }
+
+    if (CMap::s_extraFacets) {
+        CMap::s_extraFacets(*a2, a3);
     }
 
     if (CMap::bDungeon) {
@@ -5934,8 +6242,42 @@ void CMap::RenderFootprints() {
 // VERIFY: 331b297f manual
 // OFFSET: 0x007C3830
 void CMap::Unload() {
+    // Spike "adopt": keep parsed areas, chunks, liquids, render buffers and defs for the next map, plus the map
+    // light and .tex blob the kept chunks point into; only DayNight is reloaded. Valid only for identical tiles.
+    if (CMap::s_softSwapAdopt) {
+        CMap::s_softSwapKept = 0;
+        CMap::s_softSwapPurged = 0;
+
+        // Per-tile: drop areas the destination does not have byte-identical, the same way PreUpdateAreas drops
+        // out-of-range ones; the destination's own files stream into those slots afterwards.
+        for (CMapBaseObjLink* link = CMap::s_unk_ADFBEC.Head(); link;) {
+            CMapBaseObjLink* next = CMap::s_unk_ADFBEC.Next(link);
+            CMapArea* area = static_cast<CMapArea*>(link->m_owner);
+
+            if (CMap::s_softSwapKeepAll || CMap::s_softSwapKeep[64 * area->m_index.y + area->m_index.x]) {
+                CMap::s_softSwapKept++;
+            } else {
+                CMap::FreeBaseObjLink(link);
+                CMap::PurgeArea(area);
+                CMap::s_softSwapPurged++;
+            }
+
+            link = next;
+        }
+
+        // The destination's WDL replaces this one; Load only fills the areas its file has, so without this the
+        // old map's horizon silhouettes stay wherever the new one has none (and the old WDL leaks).
+        CMap::s_lowDetail.Unload();
+        DayNight::UnloadMap();
+        CMap::bActive = 0;
+        CMap::ProfileMark("u.adopt");
+        return;
+    }
+
     CMap::PurgeMaps();
+    CMap::ProfileMark("u.purgemaps");
     CMap::s_lowDetail.Unload();
+    CMap::ProfileMark("u.wdl");
 
     for (CMapBaseObjLink* link = CMap::mapObjDefLinkList.Head(); link;) {
         CMapBaseObjLink* next = CMap::mapObjDefLinkList.Next(link);
@@ -5971,17 +6313,32 @@ void CMap::Unload() {
     }
 
     CMap::s_destructibleProxyList.Clear();
+    CMap::ProfileMark("u.defs");
     CMapObj::ClearCache(1);
-    World::s_m2Scene->PurgeModelCache();
+    CMap::ProfileMark("u.wmocache");
+
+    if (!CMap::s_softSwap) {
+        World::s_m2Scene->PurgeModelCache();
+    }
+
     CMap::ClearAllFootprints();
     CDetailDoodad::FreeGxBufMat();
+    CMap::ProfileMark("u.detail");
     CMapRenderChunk::Destroy();
+    CMap::ProfileMark("u.renderchunk");
     CMapObj::DestroyPools();
-    TextureGxCacheFlush();
-    g_theGxDevicePtr->DeviceEvictResources();
+    CMap::ProfileMark("u.pools");
+
+    if (!CMap::s_softSwap) {
+        TextureGxCacheFlush();
+        g_theGxDevicePtr->DeviceEvictResources();
+    }
+
     DayNight::UnloadMap();
+    CMap::ProfileMark("u.daynight");
     CMap::DestroyLight(CMap::s_mapLight);
     CMap::FreeAllChunkLiquids();
+    CMap::ProfileMark("u.liquids");
     CMap::bActive = 0;
     CMap::bDungeon = 0;
     CMap::enableChunkBatching = 0;
