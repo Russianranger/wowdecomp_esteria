@@ -20,6 +20,8 @@ PROTOCOL = {"build": 12340, "container_slots": 254, "quest_slots": 25, "max_clas
 # Quest capacities a build may declare. 1000 pairs with EsteriaWoW servers from 2026-11-20
 # (MAX_QUEST_LOG_SIZE 1000, shifted player fields, uint16 abandon slot); 25 is stock.
 QUEST_SLOT_PROFILES = (25, 1000)
+# Container capacities: 254 for the paired servers, 36 for an unmodified 3.3.5a server.
+CONTAINER_SLOT_PROFILES = (36, 254)
 CAPABILITIES = {"local_account_handoff": {
     "version": 1, "flag": "--local-login", "requires": ["--local-offline"],
     "filename": "Esteria-local-login.bin", "format": "ESTLOGN1", "bytes": 57,
@@ -180,13 +182,14 @@ def descriptor_info(path, protocol=PROTOCOL):
     return {"name": path.name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def generate(directory, architecture, revision, build_id, descriptor_manifest, quest_slots=25):
+def generate(directory, architecture, revision, build_id, descriptor_manifest, quest_slots=25, container_slots=254):
     require(architecture in MACHINES, "architecture must be x64 or ARM64")
     require(re.fullmatch(r"[0-9a-fA-F]{40}", revision) is not None, "revision must be a full 40-digit commit SHA")
     require(0 < len(build_id) <= 128 and all(32 <= ord(char) <= 126 for char in build_id),
             "build ID must contain 1..128 printable ASCII characters")
     require(quest_slots in QUEST_SLOT_PROFILES, "quest slots must be 25 (stock) or 1000 (Esteria server)")
-    protocol = dict(PROTOCOL, quest_slots=quest_slots)
+    require(container_slots in CONTAINER_SLOT_PROFILES, "container slots must be 36 (standard) or 254 (paired servers)")
+    protocol = dict(PROTOCOL, quest_slots=quest_slots, container_slots=container_slots)
     directory = Path(directory)
     descriptor = descriptor_info(Path(descriptor_manifest), protocol)
     files = [inspect_file(directory / name, architecture, dll)
@@ -223,10 +226,12 @@ def main():
     parser.add_argument("--descriptor-manifest", type=Path, required=True)
     parser.add_argument("--quest-slots", type=int, default=25, choices=QUEST_SLOT_PROFILES,
                         help="declared quest capacity; must equal the generated descriptors")
+    parser.add_argument("--container-slots", type=int, default=254, choices=CONTAINER_SLOT_PROFILES,
+                        help="declared container capacity; must equal the generated descriptors")
     args = parser.parse_args()
     try:
         generate(args.directory, args.architecture, args.revision, args.build_id, args.descriptor_manifest,
-                 args.quest_slots)
+                 args.quest_slots, args.container_slots)
     except (OSError, ManifestError) as error:
         parser.exit(1, f"runtime manifest: {error}\n")
     print(args.directory / "client-build.json")
