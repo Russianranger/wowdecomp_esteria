@@ -95,7 +95,8 @@ def verify(directory, architecture, output):
         raw = stream.read(1024 * 1024 + 1)
     require(len(raw) <= 1024 * 1024, "build manifest exceeds bound")
     manifest = json.loads(raw)
-    protocols = [dict(manifest_tool.PROTOCOL, quest_slots=slots) for slots in manifest_tool.QUEST_SLOT_PROFILES]
+    protocols = [dict(manifest_tool.PROTOCOL, quest_slots=quests, container_slots=containers)
+                 for quests in manifest_tool.QUEST_SLOT_PROFILES for containers in manifest_tool.CONTAINER_SLOT_PROFILES]
     require(manifest.get("architecture") == architecture and manifest.get("protocol") in protocols,
             "wrong build manifest architecture/protocol")
     expected = {row["name"]: row for row in manifest["files"]}

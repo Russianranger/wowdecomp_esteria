@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [android/esteria]
-    paths: ['.github/workflows/standard-client.yml']
+    paths: ['.github/workflows/standard-client.yml', 'Tools/PlatformTests/verify_client_entry.py']
 permissions:
   contents: read
 concurrency:
